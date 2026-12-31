@@ -1,5 +1,11 @@
 # Wargame Prototype
 
+## Godot version
+
+Проект Godot 4.7.2 находится в каталоге `godot/`. Инструкция по запуску: [godot/README.md](godot/README.md).
+
+## Browser prototype
+
 Минимальный браузерный прототип пошаговой тактической игры с скрытым планированием и simultaneous resolution.
 
 ## Запуск
