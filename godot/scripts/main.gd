@@ -30,6 +30,8 @@ const PHASE_NAMES = {
     "attack": "Атака",
     "round_end": "Конец раунда"
 }
+const PHASE_IDS = ["commander", "maneuver", "attack", "round_end"]
+const PHASE_STEP_NAMES = ["Командир", "Перемещение", "Атака", "Конец раунда"]
 const SQUADS_PATH = "user://mvp_squads.json"
 
 var game_state
@@ -78,6 +80,9 @@ var battle_round_label: Label
 var battle_stats_label: Label
 var battle_factions_label: Label
 var battle_phase_label: Label
+var battle_phase_hint_label: Label
+var battle_phase_labels: Array = []
+var battle_phase_button: Button
 var battle_result_label: Label
 var battle_orders_panel
 var battle_field_panel
@@ -289,10 +294,25 @@ func _build_battle() -> void:
     stats.add_child(battle_factions_label)
     box.add_child(stats)
     box.add_child(battle_phase_label)
+    var phase_steps := HBoxContainer.new()
+    phase_steps.add_theme_constant_override("separation", 6)
+    for index in range(PHASE_IDS.size()):
+        var phase_label := _make_label("", 14)
+        battle_phase_labels.append(phase_label)
+        phase_steps.add_child(phase_label)
+        if index < PHASE_IDS.size() - 1:
+            phase_steps.add_child(_make_label("→", 14))
+    box.add_child(phase_steps)
+    battle_phase_hint_label = _make_label("")
+    battle_phase_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+    box.add_child(battle_phase_hint_label)
     battle_result_label = _make_label("")
     box.add_child(battle_result_label)
     var top_buttons := HBoxContainer.new()
     top_buttons.add_theme_constant_override("separation", 8)
+    battle_phase_button = Button.new()
+    battle_phase_button.pressed.connect(_on_battle_phase_pressed)
+    top_buttons.add_child(battle_phase_button)
     battle_execute_button = Button.new()
     battle_execute_button.text = "Выполнить раунд"
     battle_execute_button.pressed.connect(_on_battle_execute_pressed)
@@ -891,9 +911,6 @@ func _refresh_weapon_options() -> void:
 func _update_order_controls() -> void:
     updating_ui = true
     var has_unit = selected_unit_id != "" and player_orders.has(selected_unit_id)
-    battle_move_option.disabled = not has_unit
-    battle_action_option.disabled = not has_unit
-    battle_weapon_option.disabled = not has_unit
     battle_unit_option.disabled = player_unit_ids.is_empty()
     if has_unit:
         var order: Dictionary = player_orders[selected_unit_id]
@@ -905,8 +922,7 @@ func _update_order_controls() -> void:
             battle_action_option.select(action_index)
     updating_ui = false
     _refresh_weapon_options()
-    if game_state != null:
-        battle_target_option.disabled = enemy_unit_ids.is_empty() or str(game_state.get_state()["winner"]) != ""
+    _update_phase_controls()
     _refresh_orders_summary()
 
 func _prepare_enemy_turn() -> void:
@@ -917,6 +933,74 @@ func _prepare_enemy_turn() -> void:
     var action: Dictionary = game_state.choose_ai_commander_ability()
     if not action.is_empty():
         game_state.use_commander_ability("enemy", str(action["ability"]), str(action.get("target_id", "")))
+
+func _update_phase_indicator(phase: String) -> void:
+    var current_index = PHASE_IDS.find(phase)
+    if current_index < 0:
+        current_index = 0
+    battle_phase_label.text = "Фаза %d/4: %s" % [current_index + 1, PHASE_NAMES.get(phase, phase)]
+    for index in range(battle_phase_labels.size()):
+        var label: Label = battle_phase_labels[index]
+        label.text = "%d. %s" % [index + 1, PHASE_STEP_NAMES[index]]
+        var color = Color(0.65, 0.69, 0.75)
+        if index == current_index:
+            color = Color(1.0, 0.84, 0.35)
+        elif index < current_index:
+            color = Color(0.55, 0.78, 0.62)
+        label.add_theme_color_override("font_color", color)
+    match phase:
+        "commander":
+            battle_phase_hint_label.text = "Фаза командира: примените способность при необходимости, затем перейдите к перемещению."
+        "maneuver":
+            battle_phase_hint_label.text = "Фаза перемещения: кликните своего юнита, затем подсвеченную клетку. Повторный клик по юниту оставит его на месте."
+        "attack":
+            battle_phase_hint_label.text = "Фаза атаки: кликните своего юнита, затем вражеский юнит или его клетку. Оружие и действие можно выбрать ниже."
+        "round_end":
+            battle_phase_hint_label.text = "Приказы готовы. Проверьте их в левой панели и нажмите «Выполнить раунд»."
+        _:
+            battle_phase_hint_label.text = ""
+
+func _update_phase_controls() -> void:
+    if game_state == null:
+        return
+    var state: Dictionary = game_state.get_state()
+    var phase = str(state["phase"])
+    var finished = str(state["winner"]) != ""
+    var has_unit = selected_unit_id != "" and player_orders.has(selected_unit_id)
+    battle_unit_option.disabled = player_unit_ids.is_empty() or finished
+    battle_move_option.disabled = not has_unit or phase != "maneuver" or finished
+    battle_action_option.disabled = not has_unit or phase != "attack" or finished
+    battle_weapon_option.disabled = not has_unit or phase != "attack" or finished
+    var commander_target = phase == "commander" and selected_commander == "airstrike"
+    var attack_target = phase == "attack" and has_unit
+    battle_target_option.disabled = enemy_unit_ids.is_empty() or finished or not (commander_target or attack_target)
+    battle_commander_option.disabled = bool(state["commander_used"]["player"]) or finished or phase != "commander"
+    battle_ability_button.disabled = selected_commander == "none" or bool(state["commander_used"]["player"]) or finished or phase != "commander"
+    battle_phase_button.disabled = finished or phase == "round_end"
+    battle_execute_button.disabled = finished or phase != "round_end"
+    match phase:
+        "commander":
+            battle_phase_button.text = "К перемещению"
+        "maneuver":
+            battle_phase_button.text = "К атаке"
+        "attack":
+            battle_phase_button.text = "К концу раунда"
+        _:
+            battle_phase_button.text = "Раунд готов"
+
+func _on_battle_phase_pressed() -> void:
+    if game_state == null:
+        return
+    var result: Dictionary = game_state.advance_phase()
+    if str(result.get("type", "")) == "error":
+        _add_log(str(result.get("message", "Нельзя перейти к следующей фазе")))
+        return
+    selected_commander = "none"
+    updating_ui = true
+    battle_commander_option.select(0)
+    updating_ui = false
+    _add_log("Фаза: %s" % PHASE_NAMES.get(str(game_state.get_state()["phase"]), str(game_state.get_state()["phase"])))
+    _render_battle()
 
 func _render_battle() -> void:
     if game_state == null:
@@ -931,7 +1015,7 @@ func _render_battle() -> void:
     battle_factions_label.text = "Вы: %s | ИИ: %s" % [
         Catalog.faction_name(str(state["factions"]["player"])), Catalog.faction_name(str(state["factions"]["enemy"]))
     ]
-    battle_phase_label.text = "Фаза: %s | порядок: командир → перемещение → атака → конец раунда" % PHASE_NAMES.get(str(state["phase"]), str(state["phase"]))
+    _update_phase_indicator(str(state["phase"]))
     if str(state["winner"]) == "player":
         battle_result_label.text = "Победа!"
     elif str(state["winner"]) == "enemy":
@@ -940,9 +1024,7 @@ func _render_battle() -> void:
         battle_result_label.text = "Ничья."
     else:
         battle_result_label.text = ""
-    battle_execute_button.disabled = str(state["winner"]) != ""
-    battle_commander_option.disabled = bool(state["commander_used"]["player"]) or str(state["winner"]) != ""
-    battle_ability_button.disabled = selected_commander == "none" or bool(state["commander_used"]["player"]) or str(state["winner"]) != ""
+    _update_phase_controls()
     if bool(state["recon"]["player"]):
         battle_intel_label.text = "Разведка: видны все враги. Их приказы по-прежнему скрыты."
     else:
@@ -999,6 +1081,11 @@ func _render_minimap(state: Dictionary, visible: Array) -> void:
     battle_minimap_label.text = "\n".join(rows)
 
 func _render_battle_grid(state: Dictionary, visible: Array) -> void:
+    var movement_targets: Array = []
+    if str(state["phase"]) == "maneuver" and selected_unit_id != "":
+        var selected_unit = game_state.get_unit_by_id(state["units"]["player"], selected_unit_id)
+        if not selected_unit.is_empty():
+            movement_targets = game_state.get_movement_targets(selected_unit)
     for index in range(battle_cells.size()):
         var cell = Vector2i(index % GRID_SIZE, int(index / GRID_SIZE))
         var button: Button = battle_cells[index]
@@ -1024,6 +1111,8 @@ func _render_battle_grid(state: Dictionary, visible: Array) -> void:
             for wreck in state["wrecks"]:
                 if Vector2i(int(wreck["x"]), int(wreck["y"])) == cell:
                     color = Color(0.30, 0.25, 0.12)
+        if movement_targets.has(cell):
+            color = Color(0.12, 0.32, 0.42)
         if player_here:
             color = Color(0.09, 0.30, 0.23)
         if enemy_here:
@@ -1069,6 +1158,7 @@ func _on_battle_move_selected(index: int) -> void:
         return
     var order: Dictionary = player_orders[selected_unit_id]
     order["move"] = MOVE_IDS[index]
+    order.erase("move_to")
     player_orders[selected_unit_id] = order
     _refresh_orders_summary()
 
@@ -1091,10 +1181,13 @@ func _on_battle_weapon_selected(index: int) -> void:
     _refresh_orders_summary()
 
 func _on_battle_target_selected(index: int) -> void:
-    if updating_ui or index < 0 or index >= enemy_unit_ids.size():
+    if updating_ui or index < 0 or index >= enemy_unit_ids.size() or game_state == null:
+        return
+    var phase = str(game_state.get_state()["phase"])
+    if phase != "attack" and not (phase == "commander" and selected_commander == "airstrike"):
         return
     selected_target_id = str(enemy_unit_ids[index])
-    if player_orders.has(selected_unit_id):
+    if phase == "attack" and player_orders.has(selected_unit_id):
         var order: Dictionary = player_orders[selected_unit_id]
         if str(order["action"]) == "attack":
             order["target_id"] = selected_target_id
@@ -1112,21 +1205,89 @@ func _on_battle_cell_pressed(index: int) -> void:
         return
     var cell = Vector2i(index % GRID_SIZE, int(index / GRID_SIZE))
     var state: Dictionary = game_state.get_state()
+    var phase = str(state["phase"])
     for unit in state["units"]["player"]:
         if Vector2i(int(unit["x"]), int(unit["y"])) == cell:
-            selected_unit_id = str(unit["id"])
-            _update_order_controls()
+            var unit_id = str(unit["id"])
+            if phase == "maneuver" and selected_unit_id == unit_id:
+                _set_player_move("stay")
+            else:
+                selected_unit_id = unit_id
+                _update_order_controls()
+                _render_battle()
             return
+    if phase == "maneuver":
+        _handle_maneuver_cell(cell)
+        return
     for unit in game_state.get_visible_units("player"):
         if Vector2i(int(unit["x"]), int(unit["y"])) == cell:
-            selected_target_id = str(unit["id"])
-            if player_orders.has(selected_unit_id):
+            if phase == "attack":
+                if selected_unit_id == "" or not player_orders.has(selected_unit_id):
+                    _add_log("Сначала выберите своего юнита.")
+                    return
+                selected_target_id = str(unit["id"])
                 var order: Dictionary = player_orders[selected_unit_id]
+                order["action"] = "attack"
                 order["target_id"] = selected_target_id
                 player_orders[selected_unit_id] = order
-            _refresh_orders_summary()
-            _refresh_battle_target_options()
+                _refresh_battle_target_options()
+                _update_order_controls()
+                _render_battle()
+                return
+            if phase == "commander" and selected_commander == "airstrike":
+                selected_target_id = str(unit["id"])
+                _refresh_battle_target_options()
+                _render_battle()
+                return
+            _add_log("В этой фазе клик по врагу не назначает действие.")
             return
+    if phase == "attack":
+        _add_log("Для атаки кликните по видимому вражескому юниту.")
+
+func _handle_maneuver_cell(cell: Vector2i) -> void:
+    if selected_unit_id == "" or not player_orders.has(selected_unit_id):
+        _add_log("Сначала выберите своего юнита.")
+        return
+    var state: Dictionary = game_state.get_state()
+    var unit = game_state.get_unit_by_id(state["units"]["player"], selected_unit_id)
+    if unit.is_empty():
+        return
+    if not game_state.get_movement_targets(unit).has(cell):
+        _add_log("Эта клетка недоступна. Выберите подсвеченную клетку в пределах скорости и по прямой.")
+        return
+    var direction = _direction_between_cells(game_state.position_of(unit), cell)
+    if direction == "":
+        _add_log("Движение доступно только по горизонтали или вертикали.")
+        return
+    _set_player_move(direction, cell)
+
+func _direction_between_cells(from: Vector2i, to: Vector2i) -> String:
+    if from == to:
+        return "stay"
+    if from.y == to.y:
+        if to.x > from.x:
+            return "right"
+        if to.x < from.x:
+            return "left"
+    if from.x == to.x:
+        if to.y > from.y:
+            return "down"
+        if to.y < from.y:
+            return "up"
+    return ""
+
+func _set_player_move(move: String, target_cell = null) -> void:
+    if selected_unit_id == "" or not player_orders.has(selected_unit_id):
+        return
+    var order: Dictionary = player_orders[selected_unit_id]
+    order["move"] = move
+    if target_cell == null:
+        order.erase("move_to")
+    else:
+        order["move_to"] = target_cell
+    player_orders[selected_unit_id] = order
+    _update_order_controls()
+    _render_battle()
 
 func _on_battle_ability_pressed() -> void:
     if selected_commander == "none":
@@ -1149,20 +1310,29 @@ func _on_battle_ability_pressed() -> void:
     _render_battle()
 
 func _on_battle_execute_pressed() -> void:
-    if game_state == null or str(game_state.get_state()["winner"]) != "":
+    if game_state == null:
         return
     var state: Dictionary = game_state.get_state()
+    if str(state["winner"]) != "":
+        return
+    if str(state["phase"]) != "round_end":
+        _add_log("Сначала пройдите фазы командира, перемещения и атаки.")
+        _render_battle()
+        return
     var orders: Array = []
     for unit in state["units"]["player"]:
         var id = str(unit["id"])
         var order: Dictionary = player_orders.get(id, {})
-        orders.append({
+        var battle_order: Dictionary = {
             "unit_id": id,
             "move": str(order.get("move", "stay")),
             "action": str(order.get("action", "defend")),
             "target_id": str(order.get("target_id", "")),
             "weapon_id": str(order.get("weapon_id", unit["weapon_id"]))
-        })
+        }
+        if order.has("move_to"):
+            battle_order["move_to"] = order["move_to"]
+        orders.append(battle_order)
     var previous_round = int(state["round"])
     var events: Array = game_state.execute_round(orders, enemy_orders)
     if events.is_empty():
@@ -1171,6 +1341,7 @@ func _on_battle_execute_pressed() -> void:
     _add_log("Раунд %d. Ваши приказы: %s" % [previous_round, _format_orders(orders)])
     for event in events:
         _log_event(event)
+    player_orders.clear()
     _sync_player_orders()
     if str(game_state.get_state()["winner"]) == "":
         _prepare_enemy_turn()

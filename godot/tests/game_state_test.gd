@@ -10,10 +10,12 @@ func _init() -> void:
     test_second_faction()
     test_second_faction_rules()
     test_deployment_and_stats()
+    test_phase_flow()
     test_simultaneous_attacks()
     test_defense()
     test_range_and_target()
     test_movement_speed_and_collision()
+    test_click_movement_target()
     test_crush()
     test_infantry_fighters()
     test_heavy_wreck()
@@ -101,6 +103,18 @@ func test_deployment_and_stats() -> void:
     check(int(state["units"]["player"][1]["speed"]) == 2, "Medium vehicle should have speed 2")
     check(int(state["units"]["player"][0]["max_fighters"]) == 4, "Light infantry should have four fighters")
 
+func test_phase_flow() -> void:
+    var game = GameState.new()
+    check(str(game.state["phase"]) == "commander", "Battle should start in commander phase")
+    var first: Dictionary = game.advance_phase()
+    check(str(first["type"]) == "success" and str(game.state["phase"]) == "maneuver", "Commander phase should lead to maneuver")
+    game.advance_phase()
+    check(str(game.state["phase"]) == "attack", "Maneuver phase should lead to attack")
+    game.advance_phase()
+    check(str(game.state["phase"]) == "round_end", "Attack phase should lead to round end")
+    var last: Dictionary = game.advance_phase()
+    check(str(last["type"]) == "error", "Round end should not advance without executing the round")
+
 func test_simultaneous_attacks() -> void:
     var game = GameState.new()
     make_duel(game)
@@ -172,6 +186,7 @@ func test_movement_speed_and_collision() -> void:
     game.start_battle(["light_infantry"], ["heavy_infantry"], [Vector2i(0, 0)], [Vector2i(6, 6)])
     var player_id = str(game.state["units"]["player"][0]["id"])
     var enemy_id = str(game.state["units"]["enemy"][0]["id"])
+    check(game.get_movement_targets(game.state["units"]["player"][0]).has(Vector2i(2, 0)), "Movement targets should include cells within speed")
     game.execute_round([order(player_id, "right", "defend")], [order(enemy_id, "stay", "defend")])
     check(game.position_of(game.state["units"]["player"][0]) == Vector2i(2, 0), "Light infantry should move two cells")
 
@@ -187,6 +202,16 @@ func test_movement_speed_and_collision() -> void:
     )
     check(collision_game.position_of(first) == Vector2i(1, 1), "Blocked movement should keep player in place")
     check(collision_game.position_of(second) == Vector2i(2, 1), "Blocked movement should keep enemy in place")
+
+func test_click_movement_target() -> void:
+    var game = GameState.new()
+    game.start_battle(["light_infantry"], ["heavy_infantry"], [Vector2i(0, 0)], [Vector2i(6, 6)])
+    var player_id = str(game.state["units"]["player"][0]["id"])
+    var enemy_id = str(game.state["units"]["enemy"][0]["id"])
+    var click_order = order(player_id, "right", "defend")
+    click_order["move_to"] = Vector2i(1, 0)
+    game.execute_round([click_order], [order(enemy_id, "stay", "defend")])
+    check(game.position_of(game.state["units"]["player"][0]) == Vector2i(1, 0), "Click movement should stop at the selected cell")
 
 func test_crush() -> void:
     var game = GameState.new()

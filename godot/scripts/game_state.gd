@@ -3,6 +3,7 @@ extends RefCounted
 const Catalog = preload("res://scripts/unit_catalog.gd")
 const GRID_SIZE = 7
 const VALID_MOVES = ["up", "down", "left", "right", "stay"]
+const PHASES = ["commander", "maneuver", "attack", "round_end"]
 const VALID_ACTIONS = ["attack", "defend", "remove_wreck"]
 const VALID_ABILITIES = ["recon", "reinforcement", "airstrike"]
 const ABILITY_COSTS = {"recon": 1, "reinforcement": 2, "airstrike": 2}
@@ -15,6 +16,15 @@ func _init() -> void:
 
 func get_state() -> Dictionary:
     return state
+
+func advance_phase() -> Dictionary:
+    if state["winner"] != "":
+        return {"type": "error", "message": "Бой уже завершён"}
+    var current_index = PHASES.find(str(state["phase"]))
+    if current_index < 0 or current_index >= PHASES.size() - 1:
+        return {"type": "error", "message": "Сейчас нельзя перейти к следующей фазе"}
+    state["phase"] = PHASES[current_index + 1]
+    return {"type": "success", "phase": state["phase"]}
 
 func new_game() -> void:
     var squad: Array = Catalog.default_squad("steel")
@@ -330,6 +340,8 @@ func _valid_orders(orders: Array, units: Array) -> bool:
             return false
         if not VALID_MOVES.has(str(order.get("move", "stay"))):
             return false
+        if order.has("move_to") and typeof(order["move_to"]) != TYPE_VECTOR2I:
+            return false
         var action = str(order.get("action", "defend"))
         if not VALID_ACTIONS.has(action):
             return false
@@ -472,6 +484,63 @@ func _movement_target(current_state: Dictionary, unit: Dictionary, move: String)
             break
     return target
 
+func get_movement_targets(unit: Dictionary) -> Array:
+    return _get_movement_targets(state, unit)
+
+func _get_movement_targets(current_state: Dictionary, unit: Dictionary) -> Array:
+    if unit.is_empty() or int(unit["hp"]) <= 0:
+        return []
+    var targets: Array = [position_of(unit)]
+    for move in ["up", "down", "left", "right"]:
+        var direction: Vector2i = _direction_vector(str(move))
+        var target: Vector2i = position_of(unit)
+        for _step in range(int(unit["speed"])):
+            var next: Vector2i = target + direction
+            if not _inside_grid(next) or not _wreck_at(current_state, next).is_empty():
+                break
+            var occupants: Array = _units_at(current_state, next)
+            var can_enter = true
+            for occupant in occupants:
+                if str(occupant["id"]) != str(unit["id"]) and not _can_crush(unit, occupant):
+                    can_enter = false
+                    break
+            if not can_enter:
+                break
+            target = next
+            targets.append(target)
+            if not occupants.is_empty():
+                break
+    return targets
+
+func _movement_target_for_order(current_state: Dictionary, unit: Dictionary, order: Dictionary) -> Vector2i:
+    if not order.has("move_to"):
+        return _movement_target(current_state, unit, str(order.get("move", "stay")))
+    var desired_value = order["move_to"]
+    if typeof(desired_value) != TYPE_VECTOR2I:
+        return position_of(unit)
+    var desired: Vector2i = desired_value
+    var current: Vector2i = position_of(unit)
+    if desired == current:
+        return current
+    if _direction_between_positions(current, desired) == Vector2i.ZERO:
+        return current
+    if not _get_movement_targets(current_state, unit).has(desired):
+        return current
+    return desired
+
+func _direction_between_positions(from: Vector2i, to: Vector2i) -> Vector2i:
+    if from == to:
+        return Vector2i.ZERO
+    if from.y == to.y:
+        if to.x > from.x:
+            return Vector2i(1, 0)
+        return Vector2i(-1, 0)
+    if from.x == to.x:
+        if to.y > from.y:
+            return Vector2i(0, 1)
+        return Vector2i(0, -1)
+    return Vector2i.ZERO
+
 func _is_vehicle(unit: Dictionary) -> bool:
     if unit.has("vehicle"):
         return bool(unit["vehicle"])
@@ -494,7 +563,7 @@ func _move_units(current_state: Dictionary, player_orders: Array, enemy_orders: 
             movement.append({
                 "unit": unit,
                 "current": current,
-                "target": _movement_target(current_state, unit, str(order["move"])),
+                "target": _movement_target_for_order(current_state, unit, order),
                 "collision": false
             })
     for i in range(movement.size()):
