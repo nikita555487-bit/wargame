@@ -1,0 +1,90 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  background: #11151c;
+  color: #e7ecf3;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  width: min(760px, calc(100% - 32px));
+  margin: 32px auto;
+}
+
+.stats,
+.button-row,
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.stats {
+  justify-content: space-between;
+  margin: 24px 0;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+  max-width: 500px;
+  margin-bottom: 24px;
+}
+
+.cell {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  border: 1px solid #344154;
+  background: #1b2430;
+  font-weight: 700;
+}
+
+.cell.player {
+  background: #174d3a;
+}
+
+.cell.enemy {
+  background: #5a2430;
+}
+
+.controls {
+  display: grid;
+  gap: 16px;
+}
+
+fieldset {
+  border: 1px solid #344154;
+  padding: 16px;
+}
+
+button {
+  border: 1px solid #52647c;
+  border-radius: 4px;
+  padding: 8px 12px;
+  background: #243247;
+  color: inherit;
+  cursor: pointer;
+}
+
+button.active {
+  background: #3b6ea5;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.actions {
+  margin-top: 20px;
+}
+
+.log {
+  padding-left: 24px;
+  line-height: 1.5;
+}

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Wargame Prototype</title>
+    <link rel="stylesheet" href="./styles.css">
+  </head>
+  <body>
+    <main>
+      <h1>Wargame: технический прототип</h1>
+      <p>Выберите скрытые приказы. Приказ противника откроется только после выполнения хода.</p>
+
+      <section class="stats" aria-label="Состояние боя">
+        <span>Раунд: <strong id="round">1</strong></span>
+        <span>Ваши HP: <strong id="player-hp">3</strong></span>
+        <span>HP противника: <strong id="enemy-hp">3</strong></span>
+      </section>
+
+      <div id="grid" class="grid" aria-label="Поле боя"></div>
+
+      <section class="controls" aria-label="Приказы">
+        <fieldset>
+          <legend>Перемещение</legend>
+          <div class="button-row">
+            <button type="button" data-move="up">Вверх</button>
+            <button type="button" data-move="down">Вниз</button>
+            <button type="button" data-move="left">Влево</button>
+            <button type="button" data-move="right">Вправо</button>
+            <button type="button" data-move="stay" class="active">На месте</button>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Действие в фазе боя</legend>
+          <div class="button-row">
+            <button type="button" data-action="attack" class="active">Атаковать</button>
+            <button type="button" data-action="defend">Защита</button>
+          </div>
+        </fieldset>
+      </section>
+
+      <div class="button-row actions">
+        <button id="execute" type="button">Открыть приказы и выполнить ход</button>
+        <button id="new-game" type="button">Новая игра</button>
+      </div>
+
+      <p id="result" role="status"></p>
+      <ol id="log" class="log"></ol>
+    </main>
+    <script type="module" src="./src/app.js"></script>
+  </body>
+</html>
