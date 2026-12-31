@@ -7,6 +7,8 @@ var failures = 0
 
 func _init() -> void:
     test_catalog_and_budget()
+    test_second_faction()
+    test_second_faction_rules()
     test_deployment_and_stats()
     test_simultaneous_attacks()
     test_defense()
@@ -33,6 +35,56 @@ func test_catalog_and_budget() -> void:
     check(not Catalog.valid_squad(["heavy_vehicle", "heavy_vehicle", "heavy_vehicle"]), "Over-budget squad should be invalid")
     var medium: Dictionary = Catalog.template("medium_vehicle")
     check(int(medium["hp"]) == 70 and int(medium["mass"]) == 10, "Medium vehicle stats should use the agreed values")
+
+func test_second_faction() -> void:
+    check(Catalog.has_faction("ashen"), "Second faction should exist")
+    check(Catalog.unit_ids("ashen").size() == 6, "Second faction should have six unique units")
+    var squad: Array = Catalog.default_squad("ashen")
+    check(Catalog.squad_cost(squad, "ashen") == 1000, "Second faction default squad should cost 1000")
+    check(Catalog.valid_squad(squad, "ashen"), "Second faction default squad should be valid")
+    check(not Catalog.valid_squad(squad, "steel"), "Units from another faction should be rejected")
+    check(not Catalog.valid_squad(["light_infantry"], "ashen"), "First faction units should not enter second faction squad")
+    var colossus: Dictionary = Catalog.template("ash_colossus", "ashen")
+    check(int(colossus["mass"]) == 25 and bool(colossus["wreck"]), "Ash colossus should have unique mass and wreck rules")
+    var game = GameState.new()
+    var result: Dictionary = game.start_battle(
+        ["light_infantry"], ["ash_raiders"], [Vector2i(0, 0)], [Vector2i(6, 0)], "steel", "ashen"
+    )
+    check(str(result["type"]) == "success", "Different faction squads should be able to fight")
+    var state: Dictionary = game.get_state()
+    check(str(state["factions"]["player"]) == "steel" and str(state["factions"]["enemy"]) == "ashen", "Battle should store both factions")
+    check(str(state["units"]["enemy"][0]["faction"]) == "ashen", "Enemy unit should belong to second faction")
+    var invalid_game = GameState.new()
+    var invalid: Dictionary = invalid_game.start_battle(["ash_raiders"], ["light_infantry"], [], [], "steel", "steel")
+    check(str(invalid["type"]) == "error", "Cross-faction squad should be rejected by battle setup")
+
+func test_second_faction_rules() -> void:
+    var reinforcement_game = GameState.new()
+    reinforcement_game.start_battle(["ash_raiders"], ["light_infantry"], [Vector2i(0, 0)], [Vector2i(6, 6)], "ashen", "steel")
+    reinforcement_game.use_commander_ability("player", "reinforcement")
+    reinforcement_game.execute_round([], [])
+    reinforcement_game.execute_round([], [])
+    check(reinforcement_game.state["units"]["player"].size() == 2, "Second faction reinforcement should spawn")
+    var spawned: Dictionary = reinforcement_game.state["units"]["player"][1]
+    check(str(spawned["type"]) == "ash_raiders" and str(spawned["faction"]) == "ashen", "Reinforcement should use second faction infantry")
+
+    var crush_game = GameState.new()
+    crush_game.start_battle(["ash_colossus"], ["ash_raiders"], [Vector2i(1, 1)], [Vector2i(5, 1)], "ashen", "ashen")
+    var vehicle: Dictionary = crush_game.state["units"]["player"][0]
+    var infantry: Dictionary = crush_game.state["units"]["enemy"][0]
+    infantry["x"] = 2
+    infantry["y"] = 1
+    crush_game.execute_round(
+        [order(str(vehicle["id"]), "right", "defend")],
+        [order(str(infantry["id"]), "stay", "defend")]
+    )
+    vehicle = crush_game.get_unit_by_id(crush_game.state["units"]["player"], str(vehicle["id"]))
+    infantry = crush_game.get_unit_by_id(crush_game.state["units"]["enemy"], str(infantry["id"]))
+    check(crush_game.position_of(vehicle) == crush_game.position_of(infantry), "Second faction vehicle should crush lighter infantry")
+    check(int(infantry["hp"]) == 15, "Second faction crush should use unique vehicle mass")
+    vehicle["hp"] = 0
+    crush_game.execute_round([], [])
+    check(crush_game.state["wrecks"].size() == 1, "Second faction heavy vehicle should leave a wreck")
 
 func test_deployment_and_stats() -> void:
     var game = GameState.new()

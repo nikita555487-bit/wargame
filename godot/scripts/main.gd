@@ -3,7 +3,6 @@ extends Control
 const GameState = preload("res://scripts/game_state.gd")
 const Catalog = preload("res://scripts/unit_catalog.gd")
 const GRID_SIZE = 7
-const UNIT_IDS = ["light_infantry", "heavy_infantry", "light_vehicle", "medium_vehicle", "heavy_vehicle", "artillery"]
 const MOVE_IDS = ["up", "down", "left", "right", "stay"]
 const ACTION_IDS = ["attack", "defend", "remove_wreck"]
 const COMMANDER_IDS = ["none", "recon", "reinforcement", "airstrike"]
@@ -35,7 +34,9 @@ const SQUADS_PATH = "user://mvp_squads.json"
 
 var game_state
 var screen = "menu"
+var current_faction = "steel"
 var current_squad: Array = []
+var squad_unit_ids: Array = []
 var saved_squads: Array = []
 var editing_squad_index = -1
 var deployment_positions: Dictionary = {}
@@ -55,6 +56,8 @@ var content: VBoxContainer
 var screens: Dictionary = {}
 var menu_saved_option: OptionButton
 var menu_load_button: Button
+var faction_option: OptionButton
+var squad_faction_label: Label
 var squad_budget_label: Label
 var squad_list_label: Label
 var squad_name_edit: LineEdit
@@ -64,6 +67,7 @@ var squad_saved_option: OptionButton
 var squad_load_button: Button
 var squad_continue_button: Button
 var squad_save_button: Button
+var deployment_faction_label: Label
 var deployment_grid: GridContainer
 var deployment_cells: Array = []
 var deployment_unit_option: OptionButton
@@ -72,6 +76,7 @@ var deployment_status_label: Label
 var deployment_start_button: Button
 var battle_round_label: Label
 var battle_stats_label: Label
+var battle_factions_label: Label
 var battle_phase_label: Label
 var battle_result_label: Label
 var battle_grid: GridContainer
@@ -137,10 +142,10 @@ func _add_control_row(box: VBoxContainer, label_text: String, control: Control) 
 func _build_menu() -> void:
     var box := _make_screen("menu")
     box.add_child(_make_label("WARGAME: базовый MVP", 26))
-    var description := _make_label("Пошаговая тактика с скрытыми приказами и одновременным выполнением. Пока одна фракция, одна карта и игра против ИИ.", 16)
+    var description := _make_label("Пошаговая тактика с скрытыми приказами и одновременным выполнением. Две фракции с уникальными юнитами, одна карта и игра против ИИ.", 16)
     description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
     box.add_child(description)
-    box.add_child(_make_label("Фракция: главные силы (MVP)"))
+    box.add_child(_make_label("Доступны фракции: Стальной союз и Пепельный легион"))
     var new_button := Button.new()
     new_button.text = "Новая игра"
     new_button.pressed.connect(_on_new_game_pressed)
@@ -156,12 +161,16 @@ func _build_menu() -> void:
 func _build_squad() -> void:
     var box := _make_screen("squad")
     box.add_child(_make_label("Создание отряда", 24))
+    faction_option = OptionButton.new()
+    for faction_id in Catalog.FACTION_IDS:
+        faction_option.add_item(Catalog.faction_name(faction_id))
+    faction_option.item_selected.connect(_on_faction_selected)
+    _add_control_row(box, "Фракция:", faction_option)
+    squad_faction_label = _make_label("")
+    box.add_child(squad_faction_label)
     squad_budget_label = _make_label("")
     box.add_child(squad_budget_label)
     squad_unit_option = OptionButton.new()
-    for unit_type in UNIT_IDS:
-        var unit_template: Dictionary = Catalog.template(unit_type)
-        squad_unit_option.add_item("%s — %d очков" % [unit_template["name"], int(unit_template["cost"])])
     _add_control_row(box, "Юнит:", squad_unit_option)
     var add_button := Button.new()
     add_button.text = "Добавить в отряд"
@@ -215,6 +224,8 @@ func _build_deployment() -> void:
     var description := _make_label("Общая стартовая зона — две левые колонки. Выберите юнит и нажмите на свободную клетку зоны. Все типы юнитов используют одну зону.", 16)
     description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
     box.add_child(description)
+    deployment_faction_label = _make_label("")
+    box.add_child(deployment_faction_label)
     deployment_grid = GridContainer.new()
     deployment_grid.columns = GRID_SIZE
     deployment_grid.add_theme_constant_override("h_separation", 4)
@@ -262,6 +273,8 @@ func _build_battle() -> void:
     stats.add_child(battle_round_label)
     stats.add_child(battle_stats_label)
     box.add_child(stats)
+    battle_factions_label = _make_label("")
+    box.add_child(battle_factions_label)
     box.add_child(battle_phase_label)
     battle_result_label = _make_label("")
     box.add_child(battle_result_label)
@@ -347,6 +360,7 @@ func _show_screen(screen_id: String) -> void:
             _render_battle()
 
 func _on_new_game_pressed() -> void:
+    current_faction = "steel"
     current_squad.clear()
     editing_squad_index = -1
     squad_name_edit.text = "Мой отряд"
@@ -362,7 +376,8 @@ func _refresh_saved_options() -> void:
     squad_saved_option.clear()
     for index in range(saved_squads.size()):
         var entry: Dictionary = saved_squads[index]
-        var text = "%d. %s" % [index + 1, entry["name"]]
+        var faction_id = str(entry.get("faction", "steel"))
+        var text = "%d. %s — %s" % [index + 1, entry["name"], Catalog.faction_name(faction_id)]
         menu_saved_option.add_item(text)
         squad_saved_option.add_item(text)
     if saved_squads.is_empty():
@@ -382,31 +397,73 @@ func _load_squad_at(index: int) -> void:
     if index < 0 or index >= saved_squads.size():
         return
     var entry: Dictionary = saved_squads[index]
+    current_faction = str(entry.get("faction", "steel"))
+    if not Catalog.has_faction(current_faction):
+        current_faction = "steel"
     current_squad = entry["units"].duplicate()
     editing_squad_index = index
     squad_name_edit.text = str(entry["name"])
     squad_status_label.text = "Отряд загружен для редактирования."
+    _refresh_faction_controls()
     _show_screen("squad")
 
+func _on_faction_selected(index: int) -> void:
+    if updating_ui or index < 0 or index >= Catalog.FACTION_IDS.size():
+        return
+    var new_faction = str(Catalog.FACTION_IDS[index])
+    if new_faction == current_faction:
+        return
+    current_faction = new_faction
+    current_squad.clear()
+    editing_squad_index = -1
+    squad_name_edit.text = "Мой отряд"
+    squad_status_label.text = "Фракция изменена. Добавьте юнитов нового отряда."
+    _refresh_squad()
+
+func _refresh_faction_controls() -> void:
+    updating_ui = true
+    var faction_index = Catalog.FACTION_IDS.find(current_faction)
+    if faction_index < 0:
+        current_faction = "steel"
+        faction_index = 0
+    faction_option.select(faction_index)
+    var previous_unit_index = squad_unit_option.selected
+    squad_unit_option.clear()
+    squad_unit_ids = Catalog.unit_ids(current_faction)
+    for unit_type in squad_unit_ids:
+        var unit_template: Dictionary = Catalog.template(str(unit_type), current_faction)
+        squad_unit_option.add_item("%s — %d очков" % [unit_template["name"], int(unit_template["cost"])])
+    if previous_unit_index >= 0 and previous_unit_index < squad_unit_ids.size():
+        squad_unit_option.select(previous_unit_index)
+    elif not squad_unit_ids.is_empty():
+        squad_unit_option.select(0)
+    squad_faction_label.text = "Фракция: %s | Противник: %s" % [
+        Catalog.faction_name(current_faction), Catalog.faction_name(Catalog.other_faction(current_faction))
+    ]
+    updating_ui = false
+
 func _refresh_squad() -> void:
-    var cost: int = Catalog.squad_cost(current_squad)
+    _refresh_faction_controls()
+    var cost: int = Catalog.squad_cost(current_squad, current_faction)
     squad_budget_label.text = "Бюджет: %d / %d очков" % [cost, Catalog.SQUAD_BUDGET]
     if current_squad.is_empty():
         squad_list_label.text = "Отряд пуст. Добавьте хотя бы один юнит."
     else:
         var lines: Array = []
         for index in range(current_squad.size()):
-            var unit_template: Dictionary = Catalog.template(str(current_squad[index]))
+            var unit_template: Dictionary = Catalog.template(str(current_squad[index]), current_faction)
             lines.append("%d. %s — %d" % [index + 1, unit_template["name"], int(unit_template["cost"])])
         squad_list_label.text = "\n".join(lines)
-    var valid: bool = Catalog.valid_squad(current_squad)
+    var valid: bool = Catalog.valid_squad(current_squad, current_faction)
     squad_continue_button.disabled = not valid
     squad_save_button.disabled = not valid
 
 func _on_add_unit_pressed() -> void:
-    var unit_type: String = UNIT_IDS[squad_unit_option.selected]
-    var unit_template: Dictionary = Catalog.template(unit_type)
-    if Catalog.squad_cost(current_squad) + int(unit_template["cost"]) > Catalog.SQUAD_BUDGET:
+    if squad_unit_option.selected < 0 or squad_unit_option.selected >= squad_unit_ids.size():
+        return
+    var unit_type: String = str(squad_unit_ids[squad_unit_option.selected])
+    var unit_template: Dictionary = Catalog.template(unit_type, current_faction)
+    if Catalog.squad_cost(current_squad, current_faction) + int(unit_template["cost"]) > Catalog.SQUAD_BUDGET:
         squad_status_label.text = "Недостаточно очков для этого юнита."
         return
     current_squad.append(unit_type)
@@ -424,8 +481,8 @@ func _on_clear_squad_pressed() -> void:
     _refresh_squad()
 
 func _on_save_squad_pressed() -> void:
-    if not Catalog.valid_squad(current_squad):
-        squad_status_label.text = "Нельзя сохранить пустой отряд или отряд сверх бюджета."
+    if not Catalog.valid_squad(current_squad, current_faction):
+        squad_status_label.text = "Нельзя сохранить пустой отряд, отряд сверх бюджета или чужой юнит."
         return
     var squad_name = squad_name_edit.text.strip_edges()
     if squad_name == "":
@@ -440,7 +497,7 @@ func _on_save_squad_pressed() -> void:
     if editing_squad_index < 0 and saved_squads.size() >= Catalog.MAX_SAVED_SQUADS:
         squad_status_label.text = "Можно сохранить не более 20 отрядов."
         return
-    var entry = {"name": squad_name, "units": current_squad.duplicate()}
+    var entry = {"name": squad_name, "units": current_squad.duplicate(), "faction": current_faction}
     if editing_squad_index >= 0:
         saved_squads[editing_squad_index] = entry
     else:
@@ -451,7 +508,7 @@ func _on_save_squad_pressed() -> void:
     squad_status_label.text = "Отряд сохранён."
 
 func _on_squad_continue_pressed() -> void:
-    if not Catalog.valid_squad(current_squad):
+    if not Catalog.valid_squad(current_squad, current_faction):
         return
     _enter_deployment()
 
@@ -478,10 +535,13 @@ func _auto_deploy() -> void:
                 break
 
 func _refresh_deployment() -> void:
+    deployment_faction_label.text = "Вы: %s | Противник: %s" % [
+        Catalog.faction_name(current_faction), Catalog.faction_name(Catalog.other_faction(current_faction))
+    ]
     updating_ui = true
     deployment_unit_option.clear()
     for index in range(current_squad.size()):
-        var unit_template: Dictionary = Catalog.template(str(current_squad[index]))
+        var unit_template: Dictionary = Catalog.template(str(current_squad[index]), current_faction)
         var place = "не размещён"
         if deployment_positions.has(index):
             var cell: Vector2i = deployment_positions[index]
@@ -497,7 +557,7 @@ func _refresh_deployment() -> void:
         var parts: Array = []
         for unit_index in range(current_squad.size()):
             if deployment_positions.has(unit_index) and deployment_positions[unit_index] == cell:
-                var unit_template: Dictionary = Catalog.template(str(current_squad[unit_index]))
+                var unit_template: Dictionary = Catalog.template(str(current_squad[unit_index]), current_faction)
                 parts.append("%d:%s" % [unit_index + 1, unit_template["short"]])
         button.text = " ".join(parts)
         var color = Color(0.106, 0.141, 0.188)
@@ -509,7 +569,7 @@ func _refresh_deployment() -> void:
     if current_squad.is_empty():
         deployment_info_label.text = "Отряд пуст."
     else:
-        var selected_template: Dictionary = Catalog.template(str(current_squad[deployment_selected_index]))
+        var selected_template: Dictionary = Catalog.template(str(current_squad[deployment_selected_index]), current_faction)
         deployment_info_label.text = "Выбран: %s, стоимость %d. HP %d, скорость %d, обзор %d." % [
             selected_template["name"],
             int(selected_template["cost"]),
@@ -566,7 +626,9 @@ func _on_deployment_start_pressed() -> void:
     for index in range(current_squad.size()):
         positions.append(deployment_positions[index])
     game_state = GameState.new()
-    var result: Dictionary = game_state.start_battle(current_squad, current_squad.duplicate(), positions, [])
+    var enemy_faction = Catalog.other_faction(current_faction)
+    var enemy_squad = Catalog.default_squad(enemy_faction)
+    var result: Dictionary = game_state.start_battle(current_squad, enemy_squad, positions, [], current_faction, enemy_faction)
     if str(result.get("type", "")) == "error":
         deployment_status_label.text = str(result.get("message", "Не удалось начать бой"))
         return
@@ -721,6 +783,9 @@ func _render_battle() -> void:
     var visible: Array = game_state.get_visible_units("player")
     battle_stats_label.text = "Ваши войска: %d, HP %d | Видимые враги: %d | ОК: %d" % [
         state["units"]["player"].size(), _total_hp(state["units"]["player"]), visible.size(), int(state["command_points"]["player"])
+    ]
+    battle_factions_label.text = "Вы: %s | ИИ: %s" % [
+        Catalog.faction_name(str(state["factions"]["player"])), Catalog.faction_name(str(state["factions"]["enemy"]))
     ]
     battle_phase_label.text = "Фаза: %s | порядок: командир → перемещение → атака → конец раунда" % PHASE_NAMES.get(str(state["phase"]), str(state["phase"]))
     if str(state["winner"]) == "player":
@@ -1012,11 +1077,17 @@ func _load_saved_squads() -> void:
             continue
         if typeof(entry["units"]) != TYPE_ARRAY:
             continue
+        var faction_id = str(entry.get("faction", "steel"))
+        if not Catalog.has_faction(faction_id):
+            continue
         var units: Array = []
+        var valid_units = true
         for unit_type in entry["units"]:
-            if Catalog.UNIT_TYPES.has(str(unit_type)):
-                units.append(str(unit_type))
-        if not Catalog.valid_squad(units):
+            if Catalog.template(str(unit_type), faction_id).is_empty():
+                valid_units = false
+                break
+            units.append(str(unit_type))
+        if not valid_units or not Catalog.valid_squad(units, faction_id):
             continue
         var duplicate_name = false
         for saved in saved_squads:
@@ -1024,7 +1095,7 @@ func _load_saved_squads() -> void:
                 duplicate_name = true
                 break
         if not duplicate_name:
-            saved_squads.append({"name": str(entry["name"]), "units": units})
+            saved_squads.append({"name": str(entry["name"]), "units": units, "faction": faction_id})
 
 func _persist_squads() -> void:
     var file = FileAccess.open(SQUADS_PATH, FileAccess.WRITE)

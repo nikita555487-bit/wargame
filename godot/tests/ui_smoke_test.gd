@@ -8,6 +8,11 @@ func _run() -> void:
     root.add_child(scene)
     await process_frame
     scene._on_new_game_pressed()
+    scene._on_faction_selected(1)
+    if scene.current_faction != "ashen":
+        push_error("UI smoke test could not select second faction")
+        quit(1)
+        return
     scene._on_add_unit_pressed()
     scene._on_squad_continue_pressed()
     scene._on_deployment_cell_pressed(8)
@@ -15,6 +20,11 @@ func _run() -> void:
     await process_frame
     if scene.screen != "battle" or scene.game_state == null:
         push_error("UI smoke test could not start a battle")
+        quit(1)
+        return
+    var state: Dictionary = scene.game_state.get_state()
+    if str(state["factions"]["player"]) != "ashen" or str(state["factions"]["enemy"]) != "steel":
+        push_error("UI smoke test did not create different faction armies")
         quit(1)
         return
     scene.selected_commander = "recon"

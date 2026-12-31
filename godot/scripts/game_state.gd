@@ -17,12 +17,14 @@ func get_state() -> Dictionary:
     return state
 
 func new_game() -> void:
-    var squad: Array = ["light_infantry", "artillery"]
-    start_battle(squad, squad.duplicate())
+    var squad: Array = Catalog.default_squad("steel")
+    start_battle(squad, squad.duplicate(), [], [], "steel", "steel")
 
-func start_battle(player_squad: Array, enemy_squad: Array, player_positions: Array = [], enemy_positions: Array = []) -> Dictionary:
-    if not Catalog.valid_squad(player_squad) or not Catalog.valid_squad(enemy_squad):
-        return {"type": "error", "message": "Отряд пуст или превышает бюджет 1000"}
+func start_battle(player_squad: Array, enemy_squad: Array, player_positions: Array = [], enemy_positions: Array = [], player_faction: String = "steel", enemy_faction: String = "steel") -> Dictionary:
+    if not Catalog.has_faction(player_faction) or not Catalog.has_faction(enemy_faction):
+        return {"type": "error", "message": "Неизвестная фракция"}
+    if not Catalog.valid_squad(player_squad, player_faction) or not Catalog.valid_squad(enemy_squad, enemy_faction):
+        return {"type": "error", "message": "Отряд пуст, превышает бюджет 1000 или содержит чужой юнит"}
     if not _valid_positions(player_squad, player_positions, "player"):
         return {"type": "error", "message": "Некорректная стартовая зона игрока"}
     if not _valid_positions(enemy_squad, enemy_positions, "enemy"):
@@ -31,6 +33,7 @@ func start_battle(player_squad: Array, enemy_squad: Array, player_positions: Arr
         "round": 1,
         "phase": "commander",
         "winner": "",
+        "factions": {"player": player_faction, "enemy": enemy_faction},
         "units": {"player": [], "enemy": []},
         "wrecks": [],
         "command_points": {"player": 3, "enemy": 3},
@@ -39,8 +42,8 @@ func start_battle(player_squad: Array, enemy_squad: Array, player_positions: Arr
         "pending_abilities": [],
         "next_unit_id": 1
     }
-    _add_squad("player", player_squad, player_positions)
-    _add_squad("enemy", enemy_squad, enemy_positions)
+    _add_squad("player", player_squad, player_positions, player_faction)
+    _add_squad("enemy", enemy_squad, enemy_positions, enemy_faction)
     _update_winner(state)
     return {"type": "success"}
 
@@ -61,7 +64,7 @@ func _valid_positions(squad: Array, positions: Array, side: String) -> bool:
         seen.append(cell)
     return true
 
-func _add_squad(side: String, squad: Array, positions: Array) -> void:
+func _add_squad(side: String, squad: Array, positions: Array, faction_id: String) -> void:
     for index in range(squad.size()):
         var cell: Vector2i
         if index < positions.size():
@@ -70,8 +73,9 @@ func _add_squad(side: String, squad: Array, positions: Array) -> void:
             cell = _auto_deployment_cell(side)
         var id = "%s_%d" % [side, int(state["next_unit_id"])]
         state["next_unit_id"] = int(state["next_unit_id"]) + 1
-        var unit: Dictionary = make_unit(id, str(squad[index]), cell.x, cell.y)
+        var unit: Dictionary = make_unit(id, str(squad[index]), cell.x, cell.y, faction_id)
         unit["side"] = side
+        unit["faction"] = faction_id
         state["units"][side].append(unit)
 
 func _auto_deployment_cell(side: String) -> Vector2i:
@@ -101,8 +105,8 @@ func _in_deployment_zone(side: String, cell: Vector2i) -> bool:
         return cell.x >= 0 and cell.x < 2
     return cell.x >= GRID_SIZE - 2 and cell.x < GRID_SIZE
 
-func make_unit(id: String, unit_type: String, x: int, y: int) -> Dictionary:
-    var unit_template: Dictionary = Catalog.template(unit_type)
+func make_unit(id: String, unit_type: String, x: int, y: int, faction_id: String = "steel") -> Dictionary:
+    var unit_template: Dictionary = Catalog.template(unit_type, faction_id)
     if unit_template.is_empty():
         return {}
     var weapons: Array = unit_template["weapons"].duplicate(true)
@@ -110,6 +114,7 @@ func make_unit(id: String, unit_type: String, x: int, y: int) -> Dictionary:
     return {
         "id": id,
         "type": unit_type,
+        "faction": faction_id,
         "name": str(unit_template["name"]),
         "short": str(unit_template["short"]),
         "x": x,
@@ -120,6 +125,8 @@ func make_unit(id: String, unit_type: String, x: int, y: int) -> Dictionary:
         "defense": int(unit_template["defense"]),
         "vision": int(unit_template["vision"]),
         "mass": int(unit_template["mass"]),
+        "vehicle": bool(unit_template.get("vehicle", false)),
+        "wreck": bool(unit_template.get("wreck", false)),
         "cost": int(unit_template["cost"]),
         "max_fighters": int(unit_template["fighters"]),
         "weapons": weapons,
@@ -393,14 +400,19 @@ func _resolve_ability(current_state: Dictionary, ability: Dictionary, events: Ar
             })
 
 func _spawn_unit(current_state: Dictionary, side: String) -> Dictionary:
+    var faction_id = str(current_state["factions"][side])
+    var unit_type = Catalog.reinforcement_unit(faction_id)
+    if unit_type == "":
+        return {}
     for cell in _deployment_cells(side):
         var candidate: Vector2i = cell
         if _is_cell_occupied(current_state, candidate) or not _wreck_at(current_state, candidate).is_empty():
             continue
         var id = "%s_reinforcement_%d" % [side, int(current_state["next_unit_id"])]
         current_state["next_unit_id"] = int(current_state["next_unit_id"]) + 1
-        var unit = make_unit(id, "light_infantry", candidate.x, candidate.y)
+        var unit = make_unit(id, unit_type, candidate.x, candidate.y, faction_id)
         unit["side"] = side
+        unit["faction"] = faction_id
         current_state["units"][side].append(unit)
         return unit
     return {}
@@ -461,6 +473,8 @@ func _movement_target(current_state: Dictionary, unit: Dictionary, move: String)
     return target
 
 func _is_vehicle(unit: Dictionary) -> bool:
+    if unit.has("vehicle"):
+        return bool(unit["vehicle"])
     return str(unit["type"]) in ["light_vehicle", "medium_vehicle", "heavy_vehicle"]
 
 func _can_crush(vehicle: Dictionary, other: Dictionary) -> bool:
@@ -669,7 +683,7 @@ func _remove_dead_units(current_state: Dictionary, events: Array) -> void:
         for unit in current_state["units"][side]:
             if int(unit["hp"]) > 0:
                 alive.append(unit)
-            elif str(unit["type"]) == "heavy_vehicle":
+            elif bool(unit.get("wreck", false)) or str(unit["type"]) == "heavy_vehicle":
                 _add_wreck(current_state, unit)
                 events.append({
                     "type": "wreck",
