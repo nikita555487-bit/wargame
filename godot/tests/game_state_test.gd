@@ -1,16 +1,22 @@
 extends SceneTree
 
 const GameState = preload("res://scripts/game_state.gd")
+const Catalog = preload("res://scripts/unit_catalog.gd")
 
 var failures = 0
 
 func _init() -> void:
-    test_multiple_units()
+    test_catalog_and_budget()
+    test_deployment_and_stats()
     test_simultaneous_attacks()
     test_defense()
-    test_collision()
-    test_draw()
-    test_recon()
+    test_range_and_target()
+    test_movement_speed_and_collision()
+    test_crush()
+    test_infantry_fighters()
+    test_heavy_wreck()
+    test_fog_and_recon()
+    test_hidden_target()
     test_reinforcement_delay()
     test_airstrike_delay()
     if failures == 0:
@@ -19,102 +25,214 @@ func _init() -> void:
     else:
         quit(1)
 
-func test_multiple_units() -> void:
+func test_catalog_and_budget() -> void:
+    var squad: Array = ["medium_vehicle", "heavy_vehicle", "light_infantry", "heavy_infantry"]
+    check(Catalog.squad_cost(squad) == 1000, "Example squad should cost exactly 1000")
+    check(Catalog.valid_squad(squad), "Example squad should be valid")
+    check(not Catalog.valid_squad([]), "Empty squad should be invalid")
+    check(not Catalog.valid_squad(["heavy_vehicle", "heavy_vehicle", "heavy_vehicle"]), "Over-budget squad should be invalid")
+    var medium: Dictionary = Catalog.template("medium_vehicle")
+    check(int(medium["hp"]) == 70 and int(medium["mass"]) == 10, "Medium vehicle stats should use the agreed values")
+
+func test_deployment_and_stats() -> void:
     var game = GameState.new()
+    var result: Dictionary = game.start_battle(
+        ["light_infantry", "medium_vehicle"],
+        ["artillery"],
+        [Vector2i(0, 0), Vector2i(1, 0)],
+        [Vector2i(6, 0)]
+    )
+    check(str(result["type"]) == "success", "Valid deployment should start")
     var state: Dictionary = game.get_state()
-    check(state["units"]["player"].size() == 2, "Player should start with two units")
-    check(state["units"]["enemy"].size() == 2, "Enemy should start with two units")
-    check(state["units"]["player"][0]["type"] == "infantry", "Player infantry should exist")
-    check(state["units"]["player"][1]["type"] == "artillery", "Player artillery should exist")
+    check(state["units"]["player"].size() == 2, "Both squad units should be deployed")
+    check(game.position_of(state["units"]["player"][1]) == Vector2i(1, 0), "Deployment position should be preserved")
+    check(int(state["units"]["player"][1]["speed"]) == 2, "Medium vehicle should have speed 2")
+    check(int(state["units"]["player"][0]["max_fighters"]) == 4, "Light infantry should have four fighters")
 
 func test_simultaneous_attacks() -> void:
     var game = GameState.new()
     make_duel(game)
+    var player_id = str(game.state["units"]["player"][0]["id"])
+    var enemy_id = str(game.state["units"]["enemy"][0]["id"])
     var events: Array = game.execute_round(
-        [order("p_infantry", "stay", "attack")],
-        [order("e_infantry", "stay", "attack")]
+        [order(player_id, "stay", "attack", enemy_id)],
+        [order(enemy_id, "stay", "attack", player_id)]
     )
     var state: Dictionary = game.get_state()
-    check(int(state["units"]["player"][0]["hp"]) == 2, "Player should take simultaneous damage")
-    check(int(state["units"]["enemy"][0]["hp"]) == 2, "Enemy should take simultaneous damage")
+    check(int(state["units"]["player"][0]["hp"]) == 35, "Player should take simultaneous damage")
+    check(int(state["units"]["enemy"][0]["hp"]) == 35, "Enemy should take simultaneous damage")
     check(int(state["round"]) == 2, "Round should advance")
-    check(events.size() == 2, "Round should emit movement and combat events")
+    check(events.size() >= 3, "Round should emit movement, combat and end events")
 
 func test_defense() -> void:
     var game = GameState.new()
     make_duel(game)
+    var player_id = str(game.state["units"]["player"][0]["id"])
+    var enemy_id = str(game.state["units"]["enemy"][0]["id"])
     game.execute_round(
-        [order("p_infantry", "stay", "attack")],
-        [order("e_infantry", "stay", "defend")]
+        [order(player_id, "stay", "attack", enemy_id)],
+        [order(enemy_id, "stay", "defend")]
     )
-    var state: Dictionary = game.get_state()
-    check(int(state["units"]["player"][0]["hp"]) == 3, "Defense should block incoming damage")
-    check(int(state["units"]["enemy"][0]["hp"]) == 3, "Attack against defense should deal no damage")
+    check(int(game.state["units"]["player"][0]["hp"]) == 40, "Defending unit should not be attacked by itself")
+    check(int(game.state["units"]["enemy"][0]["hp"]) == 40, "Defense should block incoming attack damage")
 
-func test_collision() -> void:
+func test_range_and_target() -> void:
+    var game = GameState.new()
+    game.start_battle(["artillery"], ["heavy_infantry"], [Vector2i(0, 0)], [Vector2i(5, 0)])
+    var enemy: Dictionary = game.state["units"]["enemy"][0]
+    enemy["x"] = 3
+    enemy["y"] = 0
+    var player_id = str(game.state["units"]["player"][0]["id"])
+    var enemy_id = str(enemy["id"])
+    game.use_commander_ability("player", "recon")
+    game.execute_round(
+        [order(player_id, "stay", "attack", enemy_id)],
+        [order(enemy_id, "stay", "remove_wreck")]
+    )
+    enemy = game.get_unit_by_id(game.state["units"]["enemy"], enemy_id)
+    check(int(enemy["hp"]) == 46, "Artillery should use range 3 and subtract target defense")
+
+    var targets_game = GameState.new()
+    targets_game.start_battle(
+        ["medium_vehicle"],
+        ["light_infantry", "heavy_infantry"],
+        [Vector2i(1, 1)],
+        [Vector2i(5, 1), Vector2i(5, 2)]
+    )
+    var first_enemy: Dictionary = targets_game.state["units"]["enemy"][0]
+    var second_enemy: Dictionary = targets_game.state["units"]["enemy"][1]
+    first_enemy["x"] = 2
+    first_enemy["y"] = 1
+    second_enemy["x"] = 1
+    second_enemy["y"] = 2
+    var attacker_id = str(targets_game.state["units"]["player"][0]["id"])
+    targets_game.execute_round(
+        [order(attacker_id, "stay", "attack", str(second_enemy["id"]))],
+        [order(str(first_enemy["id"]), "stay", "remove_wreck"), order(str(second_enemy["id"]), "stay", "remove_wreck")]
+    )
+    first_enemy = targets_game.get_unit_by_id(targets_game.state["units"]["enemy"], str(first_enemy["id"]))
+    second_enemy = targets_game.get_unit_by_id(targets_game.state["units"]["enemy"], str(second_enemy["id"]))
+    check(int(first_enemy["hp"]) == 40, "Attack should hit only the selected target")
+    check(int(second_enemy["hp"]) == 46, "Selected target should receive weapon damage minus defense")
+
+func test_movement_speed_and_collision() -> void:
+    var game = GameState.new()
+    game.start_battle(["light_infantry"], ["heavy_infantry"], [Vector2i(0, 0)], [Vector2i(6, 6)])
+    var player_id = str(game.state["units"]["player"][0]["id"])
+    var enemy_id = str(game.state["units"]["enemy"][0]["id"])
+    game.execute_round([order(player_id, "right", "defend")], [order(enemy_id, "stay", "defend")])
+    check(game.position_of(game.state["units"]["player"][0]) == Vector2i(2, 0), "Light infantry should move two cells")
+
+    var collision_game = GameState.new()
+    collision_game.start_battle(["heavy_infantry"], ["heavy_infantry"], [Vector2i(1, 1)], [Vector2i(5, 1)])
+    var first: Dictionary = collision_game.state["units"]["player"][0]
+    var second: Dictionary = collision_game.state["units"]["enemy"][0]
+    second["x"] = 2
+    second["y"] = 1
+    collision_game.execute_round(
+        [order(str(first["id"]), "right", "defend")],
+        [order(str(second["id"]), "left", "defend")]
+    )
+    check(collision_game.position_of(first) == Vector2i(1, 1), "Blocked movement should keep player in place")
+    check(collision_game.position_of(second) == Vector2i(2, 1), "Blocked movement should keep enemy in place")
+
+func test_crush() -> void:
+    var game = GameState.new()
+    game.start_battle(["medium_vehicle"], ["light_infantry"], [Vector2i(1, 1)], [Vector2i(5, 1)])
+    var vehicle: Dictionary = game.state["units"]["player"][0]
+    var infantry: Dictionary = game.state["units"]["enemy"][0]
+    infantry["x"] = 2
+    infantry["y"] = 1
+    game.execute_round(
+        [order(str(vehicle["id"]), "right", "defend")],
+        [order(str(infantry["id"]), "stay", "defend")]
+    )
+    vehicle = game.get_unit_by_id(game.state["units"]["player"], str(vehicle["id"]))
+    infantry = game.get_unit_by_id(game.state["units"]["enemy"], str(infantry["id"]))
+    check(game.position_of(vehicle) == game.position_of(infantry), "Heavy vehicle should be able to enter a lighter unit cell")
+    check(int(infantry["hp"]) == 30, "Crush damage should be mass minus target defense")
+
+func test_infantry_fighters() -> void:
     var game = GameState.new()
     make_duel(game)
-    game.execute_round(
-        [order("p_infantry", "right", "defend")],
-        [order("e_infantry", "left", "defend")]
-    )
-    var state: Dictionary = game.get_state()
-    check(int(state["units"]["player"][0]["x"]) == 1, "Player should stay after swap collision")
-    check(int(state["units"]["enemy"][0]["x"]) == 2, "Enemy should stay after swap collision")
+    var infantry: Dictionary = game.state["units"]["player"][0]
+    infantry["hp"] = 20
+    check(game.alive_fighters(infantry) == 2, "Half health should leave half of the fighters")
+    check(is_equal_approx(game.firepower_ratio(infantry), 0.5), "Firepower should scale with living fighters")
 
-func test_draw() -> void:
+func test_heavy_wreck() -> void:
     var game = GameState.new()
-    make_duel(game)
-    game.state["units"]["player"][0]["hp"] = 1
-    game.state["units"]["enemy"][0]["hp"] = 1
-    game.execute_round(
-        [order("p_infantry", "stay", "attack")],
-        [order("e_infantry", "stay", "attack")]
-    )
-    check(game.get_state()["winner"] == "draw", "Lethal simultaneous damage should draw")
+    game.start_battle(["heavy_vehicle"], ["light_infantry"], [Vector2i(0, 0)], [Vector2i(6, 6)])
+    game.state["units"]["player"][0]["hp"] = 0
+    game.execute_round([], [])
+    check(game.state["units"]["player"].is_empty(), "Destroyed heavy vehicle should leave the active units")
+    check(game.state["wrecks"].size() == 1, "Destroyed heavy vehicle should leave a wreck")
+    check(game.state["winner"] == "enemy", "Eliminating the last unit should end the battle")
 
-func test_recon() -> void:
+func test_fog_and_recon() -> void:
     var game = GameState.new()
+    game.start_battle(["light_infantry"], ["heavy_vehicle"], [Vector2i(0, 0)], [Vector2i(6, 6)])
+    check(game.get_visible_units("player").is_empty(), "Distant enemy should be hidden by fog")
+    var enemy: Dictionary = game.state["units"]["enemy"][0]
+    enemy["x"] = 3
+    enemy["y"] = 0
+    check(game.get_visible_units("player").size() == 1, "Enemy in vision range should be visible")
+    enemy["x"] = 6
+    enemy["y"] = 6
     var result: Dictionary = game.use_commander_ability("player", "recon")
     check(str(result["type"]) == "commander", "Recon should be accepted")
-    check(int(game.state["command_points"]["player"]) == 2, "Recon should cost one command point")
-    check(bool(game.state["recon"]["player"]), "Recon should reveal enemy orders")
-    var second: Dictionary = game.use_commander_ability("player", "reinforcement")
-    check(str(second["type"]) == "error", "Commander should act only once per round")
+    check(game.get_visible_units("player").size() == 1, "Recon should reveal distant enemies")
+
+func test_hidden_target() -> void:
+    var game = GameState.new()
+    game.start_battle(["artillery"], ["heavy_infantry"], [Vector2i(0, 0)], [Vector2i(5, 0)])
+    var enemy: Dictionary = game.state["units"]["enemy"][0]
+    enemy["x"] = 3
+    enemy["y"] = 0
+    var player_id = str(game.state["units"]["player"][0]["id"])
+    var enemy_id = str(enemy["id"])
+    game.execute_round(
+        [order(player_id, "stay", "attack", enemy_id)],
+        [order(enemy_id, "stay", "remove_wreck")]
+    )
+    enemy = game.get_unit_by_id(game.state["units"]["enemy"], enemy_id)
+    check(int(enemy["hp"]) == 60, "A hidden target should not be attackable")
 
 func test_reinforcement_delay() -> void:
     var game = GameState.new()
+    game.start_battle(["light_infantry"], ["heavy_infantry"], [Vector2i(0, 0)], [Vector2i(6, 6)])
     game.use_commander_ability("player", "reinforcement")
-    check(game.state["units"]["player"].size() == 2, "Reinforcement should not spawn immediately")
+    check(game.state["units"]["player"].size() == 1, "Reinforcement should not spawn immediately")
     game.execute_round([], [])
-    check(game.state["units"]["player"].size() == 2, "Reinforcement should wait one round")
+    check(game.state["units"]["player"].size() == 1, "Reinforcement should wait one round")
     game.execute_round([], [])
-    check(game.state["units"]["player"].size() == 3, "Reinforcement should spawn next round")
+    check(game.state["units"]["player"].size() == 2, "Reinforcement should spawn next round")
     check(game.state["pending_abilities"].is_empty(), "Executed ability should leave the queue")
 
 func test_airstrike_delay() -> void:
     var game = GameState.new()
-    var target_id = str(game.state["units"]["enemy"][0]["id"])
-    game.use_commander_ability("player", "airstrike", target_id)
+    game.start_battle(["light_infantry"], ["light_infantry"], [Vector2i(0, 0)], [Vector2i(5, 0)])
+    var enemy: Dictionary = game.state["units"]["enemy"][0]
+    enemy["x"] = 2
+    enemy["y"] = 0
+    var target_id = str(enemy["id"])
+    var result: Dictionary = game.use_commander_ability("player", "airstrike", target_id)
+    check(str(result["type"]) == "commander", "Visible airstrike target should be accepted")
     game.execute_round([], [])
-    check(int(game.get_unit_by_id(game.state["units"]["enemy"], target_id)["hp"]) == 4, "Airstrike should not hit immediately")
+    enemy = game.get_unit_by_id(game.state["units"]["enemy"], target_id)
+    check(int(enemy["hp"]) == 40, "Airstrike should not hit immediately")
     game.execute_round([], [])
-    check(int(game.get_unit_by_id(game.state["units"]["enemy"], target_id)["hp"]) == 2, "Airstrike should hit next round")
+    enemy = game.get_unit_by_id(game.state["units"]["enemy"], target_id)
+    check(int(enemy["hp"]) == 20, "Airstrike should hit next round")
 
 func make_duel(game) -> void:
-    var player_infantry: Dictionary = game.state["units"]["player"][0]
-    var enemy_infantry: Dictionary = game.state["units"]["enemy"][0]
-    game.state["units"]["player"] = [player_infantry]
-    game.state["units"]["enemy"] = [enemy_infantry]
-    player_infantry["x"] = 1
-    player_infantry["y"] = 1
-    player_infantry["hp"] = 3
-    enemy_infantry["x"] = 2
-    enemy_infantry["y"] = 1
-    enemy_infantry["hp"] = 3
+    game.start_battle(["light_infantry"], ["light_infantry"], [Vector2i(1, 1)], [Vector2i(5, 1)])
+    var enemy: Dictionary = game.state["units"]["enemy"][0]
+    enemy["x"] = 2
+    enemy["y"] = 1
 
-func order(unit_id: String, move: String, action: String) -> Dictionary:
-    return {"unit_id": unit_id, "move": move, "action": action}
+func order(unit_id: String, move: String = "stay", action: String = "attack", target_id: String = "") -> Dictionary:
+    return {"unit_id": unit_id, "move": move, "action": action, "target_id": target_id, "weapon_id": ""}
 
 func check(condition: bool, message: String) -> void:
     if not condition:

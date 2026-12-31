@@ -1,14 +1,12 @@
 extends RefCounted
 
-const GRID_SIZE = 5
+const Catalog = preload("res://scripts/unit_catalog.gd")
+const GRID_SIZE = 7
 const VALID_MOVES = ["up", "down", "left", "right", "stay"]
-const VALID_ACTIONS = ["attack", "defend"]
+const VALID_ACTIONS = ["attack", "defend", "remove_wreck"]
 const VALID_ABILITIES = ["recon", "reinforcement", "airstrike"]
 const ABILITY_COSTS = {"recon": 1, "reinforcement": 2, "airstrike": 2}
-const UNIT_TYPES = {
-    "infantry": {"name": "Пехота", "short": "П", "hp": 4, "damage": 1, "range": 1},
-    "artillery": {"name": "Артиллерия", "short": "А", "hp": 3, "damage": 2, "range": 2}
-}
+const AIRSTRIKE_DAMAGE = 20
 
 var state: Dictionary
 
@@ -19,38 +17,115 @@ func get_state() -> Dictionary:
     return state
 
 func new_game() -> void:
+    var squad: Array = ["light_infantry", "artillery"]
+    start_battle(squad, squad.duplicate())
+
+func start_battle(player_squad: Array, enemy_squad: Array, player_positions: Array = [], enemy_positions: Array = []) -> Dictionary:
+    if not Catalog.valid_squad(player_squad) or not Catalog.valid_squad(enemy_squad):
+        return {"type": "error", "message": "Отряд пуст или превышает бюджет 1000"}
+    if not _valid_positions(player_squad, player_positions, "player"):
+        return {"type": "error", "message": "Некорректная стартовая зона игрока"}
+    if not _valid_positions(enemy_squad, enemy_positions, "enemy"):
+        return {"type": "error", "message": "Некорректная стартовая зона противника"}
     state = {
         "round": 1,
+        "phase": "commander",
         "winner": "",
-        "units": {
-            "player": [
-                _make_unit("p_infantry", "infantry", 0, 1),
-                _make_unit("p_artillery", "artillery", 0, 3)
-            ],
-            "enemy": [
-                _make_unit("e_infantry", "infantry", 4, 1),
-                _make_unit("e_artillery", "artillery", 4, 3)
-            ]
-        },
+        "units": {"player": [], "enemy": []},
+        "wrecks": [],
         "command_points": {"player": 3, "enemy": 3},
         "commander_used": {"player": false, "enemy": false},
         "recon": {"player": false, "enemy": false},
         "pending_abilities": [],
         "next_unit_id": 1
     }
+    _add_squad("player", player_squad, player_positions)
+    _add_squad("enemy", enemy_squad, enemy_positions)
+    _update_winner(state)
+    return {"type": "success"}
 
-func _make_unit(id: String, unit_type: String, x: int, y: int) -> Dictionary:
-    var template: Dictionary = UNIT_TYPES[unit_type]
+func _valid_positions(squad: Array, positions: Array, side: String) -> bool:
+    if positions.is_empty():
+        return true
+    if positions.size() != squad.size():
+        return false
+    var seen: Array = []
+    for position in positions:
+        if typeof(position) != TYPE_VECTOR2I:
+            return false
+        var cell: Vector2i = position
+        if not _inside_grid(cell) or not _in_deployment_zone(side, cell):
+            return false
+        if seen.has(cell):
+            return false
+        seen.append(cell)
+    return true
+
+func _add_squad(side: String, squad: Array, positions: Array) -> void:
+    for index in range(squad.size()):
+        var cell: Vector2i
+        if index < positions.size():
+            cell = positions[index]
+        else:
+            cell = _auto_deployment_cell(side)
+        var id = "%s_%d" % [side, int(state["next_unit_id"])]
+        state["next_unit_id"] = int(state["next_unit_id"]) + 1
+        var unit: Dictionary = make_unit(id, str(squad[index]), cell.x, cell.y)
+        unit["side"] = side
+        state["units"][side].append(unit)
+
+func _auto_deployment_cell(side: String) -> Vector2i:
+    var cells: Array = _deployment_cells(side)
+    for cell in cells:
+        var candidate: Vector2i = cell
+        if not _is_cell_occupied(state, candidate) and _wreck_at(state, candidate).is_empty():
+            return candidate
+    if cells.is_empty():
+        return Vector2i.ZERO
+    return cells[0]
+
+func _deployment_cells(side: String) -> Array:
+    var cells: Array = []
+    if side == "player":
+        for x in range(0, 2):
+            for y in range(GRID_SIZE):
+                cells.append(Vector2i(x, y))
+    else:
+        for x in range(GRID_SIZE - 2, GRID_SIZE):
+            for y in range(GRID_SIZE):
+                cells.append(Vector2i(x, y))
+    return cells
+
+func _in_deployment_zone(side: String, cell: Vector2i) -> bool:
+    if side == "player":
+        return cell.x >= 0 and cell.x < 2
+    return cell.x >= GRID_SIZE - 2 and cell.x < GRID_SIZE
+
+func make_unit(id: String, unit_type: String, x: int, y: int) -> Dictionary:
+    var unit_template: Dictionary = Catalog.template(unit_type)
+    if unit_template.is_empty():
+        return {}
+    var weapons: Array = unit_template["weapons"].duplicate(true)
+    var first_weapon: Dictionary = weapons[0]
     return {
         "id": id,
         "type": unit_type,
-        "name": template["name"],
+        "name": str(unit_template["name"]),
+        "short": str(unit_template["short"]),
         "x": x,
         "y": y,
-        "hp": int(template["hp"]),
-        "max_hp": int(template["hp"]),
-        "damage": int(template["damage"]),
-        "range": int(template["range"])
+        "hp": int(unit_template["hp"]),
+        "max_hp": int(unit_template["hp"]),
+        "speed": int(unit_template["speed"]),
+        "defense": int(unit_template["defense"]),
+        "vision": int(unit_template["vision"]),
+        "mass": int(unit_template["mass"]),
+        "cost": int(unit_template["cost"]),
+        "max_fighters": int(unit_template["fighters"]),
+        "weapons": weapons,
+        "weapon_id": str(first_weapon["id"]),
+        "damage": int(first_weapon["damage"]),
+        "range": int(first_weapon["range"])
     }
 
 func get_unit_by_id(units: Array, id: String) -> Dictionary:
@@ -59,9 +134,61 @@ func get_unit_by_id(units: Array, id: String) -> Dictionary:
             return unit
     return {}
 
+func alive_fighters(unit: Dictionary) -> int:
+    var hp: int = int(unit["hp"])
+    if hp <= 0:
+        return 0
+    var max_fighters: int = int(unit.get("max_fighters", 1))
+    if max_fighters <= 1:
+        return 1
+    var hp_per_fighter = float(unit["max_hp"]) / float(max_fighters)
+    var result = int(ceil(float(hp) / hp_per_fighter))
+    return clampi(result, 0, max_fighters)
+
+func firepower_ratio(unit: Dictionary) -> float:
+    var max_fighters: int = int(unit.get("max_fighters", 1))
+    if max_fighters <= 0:
+        return 0.0
+    return float(alive_fighters(unit)) / float(max_fighters)
+
+func get_weapon(unit: Dictionary, weapon_id: String = "") -> Dictionary:
+    var weapons: Array = unit.get("weapons", [])
+    if weapons.is_empty():
+        return {}
+    var requested = weapon_id
+    if requested == "":
+        requested = str(unit.get("weapon_id", ""))
+    for weapon in weapons:
+        if str(weapon["id"]) == str(requested):
+            return weapon
+    if weapon_id != "":
+        return {}
+    return weapons[0]
+
+func get_visible_units(viewer_side: String) -> Array:
+    return _visible_units_in_state(state, viewer_side)
+
+func _visible_units_in_state(current_state: Dictionary, viewer_side: String) -> Array:
+    var opponent = "enemy" if viewer_side == "player" else "player"
+    if bool(current_state["recon"][viewer_side]):
+        return current_state["units"][opponent].duplicate()
+    var visible: Array = []
+    for candidate in current_state["units"][opponent]:
+        if int(candidate["hp"]) <= 0:
+            continue
+        for own_unit in current_state["units"][viewer_side]:
+            if int(own_unit["hp"]) <= 0:
+                continue
+            if manhattan(own_unit, candidate) <= int(own_unit["vision"]):
+                visible.append(candidate)
+                break
+    return visible
+
 func use_commander_ability(side: String, ability: String, target_id: String = "") -> Dictionary:
     if state["winner"] != "":
         return _ability_error("Бой уже завершён")
+    if str(state["phase"]) != "commander":
+        return _ability_error("Сейчас не фаза командира")
     if not state["units"].has(side):
         return _ability_error("Неизвестная сторона")
     if not VALID_ABILITIES.has(ability):
@@ -76,6 +203,8 @@ func use_commander_ability(side: String, ability: String, target_id: String = ""
         var target = get_unit_by_id(state["units"][opponent], target_id)
         if target.is_empty():
             return _ability_error("Цель авиаудара не найдена")
+        if side == "player" and not _contains_unit(get_visible_units(side), target_id):
+            return _ability_error("Цель авиаудара должна быть видима")
     state["command_points"][side] = int(state["command_points"][side]) - cost
     state["commander_used"][side] = true
     if ability == "recon":
@@ -96,6 +225,12 @@ func use_commander_ability(side: String, ability: String, target_id: String = ""
         "delayed": ability != "recon"
     }
 
+func _contains_unit(units: Array, id: String) -> bool:
+    for unit in units:
+        if str(unit["id"]) == id:
+            return true
+    return false
+
 func _ability_error(message: String) -> Dictionary:
     return {"type": "error", "message": message}
 
@@ -104,10 +239,21 @@ func choose_ai_orders() -> Array:
     for unit in state["units"]["enemy"]:
         if int(unit["hp"]) <= 0:
             continue
-        var order = {"unit_id": str(unit["id"]), "move": "stay", "action": "attack"}
+        var weapon: Dictionary = get_weapon(unit)
+        var order = {
+            "unit_id": str(unit["id"]),
+            "move": "stay",
+            "action": "attack",
+            "target_id": "",
+            "weapon_id": str(weapon.get("id", ""))
+        }
         var target = _nearest_unit(state["units"]["player"], unit)
-        if not target.is_empty() and manhattan(unit, target) > int(unit["range"]):
-            order["move"] = _step_toward(unit, target)
+        if target.is_empty():
+            order["action"] = "defend"
+        else:
+            order["target_id"] = str(target["id"])
+            if manhattan(unit, target) > int(weapon["range"]):
+                order["move"] = _step_toward(unit, target)
         orders.append(order)
     return orders
 
@@ -118,7 +264,7 @@ func choose_ai_commander_ability() -> Dictionary:
     var command_points = int(state["command_points"]["enemy"])
     if round_number == 1 and command_points >= 2:
         return {"ability": "reinforcement"}
-    if round_number == 2 and command_points >= 2 and not state["units"]["enemy"].is_empty():
+    if round_number >= 2 and command_points >= 2 and not state["units"]["enemy"].is_empty():
         var origin: Dictionary = state["units"]["enemy"][0]
         var target = _nearest_unit(state["units"]["player"], origin)
         if not target.is_empty():
@@ -134,42 +280,61 @@ func execute_round(player_orders: Array, enemy_orders: Array) -> Array:
         return events
     var next_state: Dictionary = state.duplicate(true)
     _process_due_abilities(next_state, events)
-    _remove_dead_units(next_state)
+    _remove_dead_units(next_state, events)
     _update_winner(next_state)
     if next_state["winner"] != "":
         state = next_state
         return events
+    next_state["phase"] = "maneuver"
     _move_units(next_state, player_orders, enemy_orders, events)
+    next_state["phase"] = "attack"
+    _resolve_wreck_removal(next_state, player_orders, enemy_orders, events)
+    _resolve_crush(next_state, events)
+    _remove_dead_units(next_state, events)
     _combat(next_state, player_orders, enemy_orders, events)
-    _remove_dead_units(next_state)
+    _remove_dead_units(next_state, events)
     _update_winner(next_state)
     if next_state["winner"] == "":
         next_state["round"] = int(next_state["round"]) + 1
         next_state["command_points"] = {"player": 3, "enemy": 3}
         next_state["commander_used"] = {"player": false, "enemy": false}
         next_state["recon"] = {"player": false, "enemy": false}
+        next_state["phase"] = "commander"
+    else:
+        next_state["phase"] = "round_end"
+    events.append({
+        "type": "round_end",
+        "round": int(next_state["round"]),
+        "winner": str(next_state["winner"])
+    })
     state = next_state
     return events
 
 func _valid_orders(orders: Array, units: Array) -> bool:
     var ids: Array = []
-    for unit in units:
-        ids.append(str(unit["id"]))
     for order in orders:
-        if not order.has("unit_id"):
+        if typeof(order) != TYPE_DICTIONARY or not order.has("unit_id"):
             return false
-        if not ids.has(str(order["unit_id"])):
+        var id = str(order["unit_id"])
+        if ids.has(id):
             return false
-        if not VALID_MOVES.has(str(order.get("move", ""))):
+        var unit = get_unit_by_id(units, id)
+        if unit.is_empty():
             return false
-        if not VALID_ACTIONS.has(str(order.get("action", ""))):
+        if not VALID_MOVES.has(str(order.get("move", "stay"))):
             return false
+        var action = str(order.get("action", "defend"))
+        if not VALID_ACTIONS.has(action):
+            return false
+        if action == "attack" and get_weapon(unit, str(order.get("weapon_id", ""))).is_empty():
+            return false
+        ids.append(id)
     return true
 
 func _orders_by_unit(orders: Array) -> Dictionary:
     var result = {}
     for order in orders:
-        if order.has("unit_id"):
+        if typeof(order) == TYPE_DICTIONARY and order.has("unit_id"):
             result[str(order["unit_id"])] = order
     return result
 
@@ -177,7 +342,13 @@ func _order_for_unit(unit: Dictionary, orders_by_id: Dictionary) -> Dictionary:
     var id = str(unit["id"])
     if orders_by_id.has(id):
         return orders_by_id[id]
-    return {"unit_id": id, "move": "stay", "action": "defend"}
+    return {
+        "unit_id": id,
+        "move": "stay",
+        "action": "defend",
+        "target_id": "",
+        "weapon_id": str(unit.get("weapon_id", ""))
+    }
 
 func _process_due_abilities(current_state: Dictionary, events: Array) -> void:
     var remaining: Array = []
@@ -196,38 +367,42 @@ func _resolve_ability(current_state: Dictionary, ability: Dictionary, events: Ar
         if unit.is_empty():
             events.append({"type": "ability", "side": side, "ability": ability_type, "success": false})
         else:
-            events.append({"type": "ability", "side": side, "ability": ability_type, "success": true, "unit_id": unit["id"]})
+            events.append({
+                "type": "ability",
+                "side": side,
+                "ability": ability_type,
+                "success": true,
+                "unit_id": unit["id"],
+                "unit_name": unit["name"]
+            })
     elif ability_type == "airstrike":
         var opponent = "enemy" if side == "player" else "player"
         var target = get_unit_by_id(current_state["units"][opponent], str(ability.get("target_id", "")))
         if target.is_empty():
             events.append({"type": "ability", "side": side, "ability": ability_type, "success": false})
         else:
-            var new_hp = int(target["hp"]) - 2
-            target["hp"] = new_hp if new_hp > 0 else 0
+            target["hp"] = maxi(0, int(target["hp"]) - AIRSTRIKE_DAMAGE)
             events.append({
                 "type": "ability",
                 "side": side,
                 "ability": ability_type,
                 "success": true,
                 "target_id": target["id"],
-                "damage": 2
+                "target_name": target["name"],
+                "damage": AIRSTRIKE_DAMAGE
             })
 
 func _spawn_unit(current_state: Dictionary, side: String) -> Dictionary:
-    var candidates: Array = []
-    if side == "player":
-        candidates = [Vector2i(0, 0), Vector2i(0, 4), Vector2i(1, 0), Vector2i(1, 4)]
-    else:
-        candidates = [Vector2i(4, 0), Vector2i(4, 4), Vector2i(3, 0), Vector2i(3, 4)]
-    for cell in candidates:
-        var cell_position: Vector2i = cell
-        if not _is_cell_occupied(current_state, cell_position):
-            var id = "%s_reinforcement_%d" % [side, int(current_state["next_unit_id"])]
-            current_state["next_unit_id"] = int(current_state["next_unit_id"]) + 1
-            var unit = _make_unit(id, "infantry", cell_position.x, cell_position.y)
-            current_state["units"][side].append(unit)
-            return unit
+    for cell in _deployment_cells(side):
+        var candidate: Vector2i = cell
+        if _is_cell_occupied(current_state, candidate) or not _wreck_at(current_state, candidate).is_empty():
+            continue
+        var id = "%s_reinforcement_%d" % [side, int(current_state["next_unit_id"])]
+        current_state["next_unit_id"] = int(current_state["next_unit_id"]) + 1
+        var unit = make_unit(id, "light_infantry", candidate.x, candidate.y)
+        unit["side"] = side
+        current_state["units"][side].append(unit)
+        return unit
     return {}
 
 func _is_cell_occupied(current_state: Dictionary, cell: Vector2i) -> bool:
@@ -237,6 +412,60 @@ func _is_cell_occupied(current_state: Dictionary, cell: Vector2i) -> bool:
                 return true
     return false
 
+func _units_at(current_state: Dictionary, cell: Vector2i) -> Array:
+    var result: Array = []
+    for side in ["player", "enemy"]:
+        for unit in current_state["units"][side]:
+            if int(unit["hp"]) > 0 and position_of(unit) == cell:
+                result.append(unit)
+    return result
+
+func _wreck_at(current_state: Dictionary, cell: Vector2i) -> Dictionary:
+    for wreck in current_state["wrecks"]:
+        if Vector2i(int(wreck["x"]), int(wreck["y"])) == cell:
+            return wreck
+    return {}
+
+func _direction_vector(move: String) -> Vector2i:
+    match move:
+        "up":
+            return Vector2i(0, -1)
+        "down":
+            return Vector2i(0, 1)
+        "left":
+            return Vector2i(-1, 0)
+        "right":
+            return Vector2i(1, 0)
+    return Vector2i.ZERO
+
+func _movement_target(current_state: Dictionary, unit: Dictionary, move: String) -> Vector2i:
+    var direction: Vector2i = _direction_vector(move)
+    var target: Vector2i = position_of(unit)
+    for _step in range(int(unit["speed"])):
+        var next: Vector2i = target + direction
+        if direction == Vector2i.ZERO or not _inside_grid(next):
+            break
+        if not _wreck_at(current_state, next).is_empty():
+            break
+        var occupants: Array = _units_at(current_state, next)
+        var can_enter = true
+        for occupant in occupants:
+            if str(occupant["id"]) != str(unit["id"]) and not _can_crush(unit, occupant):
+                can_enter = false
+                break
+        if not can_enter:
+            break
+        target = next
+        if not occupants.is_empty():
+            break
+    return target
+
+func _is_vehicle(unit: Dictionary) -> bool:
+    return str(unit["type"]) in ["light_vehicle", "medium_vehicle", "heavy_vehicle"]
+
+func _can_crush(vehicle: Dictionary, other: Dictionary) -> bool:
+    return _is_vehicle(vehicle) and int(vehicle["mass"]) > int(other["mass"])
+
 func _move_units(current_state: Dictionary, player_orders: Array, enemy_orders: Array, events: Array) -> void:
     var player_map = _orders_by_unit(player_orders)
     var enemy_map = _orders_by_unit(enemy_orders)
@@ -244,27 +473,37 @@ func _move_units(current_state: Dictionary, player_orders: Array, enemy_orders: 
     for side in ["player", "enemy"]:
         var orders_by_id: Dictionary = player_map if side == "player" else enemy_map
         for unit in current_state["units"][side]:
+            if int(unit["hp"]) <= 0:
+                continue
             var order = _order_for_unit(unit, orders_by_id)
-            var current = position_of(unit)
+            var current: Vector2i = position_of(unit)
             movement.append({
                 "unit": unit,
                 "current": current,
-                "target": target_position(unit, str(order["move"])),
+                "target": _movement_target(current_state, unit, str(order["move"])),
                 "collision": false
             })
     for i in range(movement.size()):
         for j in range(i + 1, movement.size()):
             var first: Dictionary = movement[i]
             var second: Dictionary = movement[j]
-            if first["target"] == second["target"] or (first["target"] == second["current"] and second["target"] == first["current"]):
+            var collision = false
+            if first["target"] == second["target"]:
+                var allowed_crush = false
+                if first["target"] == first["current"] and _can_crush(second["unit"], first["unit"]):
+                    allowed_crush = true
+                if second["target"] == second["current"] and _can_crush(first["unit"], second["unit"]):
+                    allowed_crush = true
+                if not allowed_crush:
+                    collision = true
+            elif first["target"] == second["current"] and second["target"] == first["current"]:
+                collision = true
+            if collision:
                 movement[i]["collision"] = true
                 movement[j]["collision"] = true
     for item in movement:
-        var unit: Dictionary = item["unit"]
-        if bool(item["collision"]):
-            _set_position(unit, item["current"])
-        else:
-            _set_position(unit, item["target"])
+        if not bool(item["collision"]):
+            _set_position(item["unit"], item["target"])
     for _iteration in range(movement.size() + 1):
         var changed = false
         for i in range(movement.size()):
@@ -272,11 +511,13 @@ func _move_units(current_state: Dictionary, player_orders: Array, enemy_orders: 
                 var first: Dictionary = movement[i]
                 var second: Dictionary = movement[j]
                 if position_of(first["unit"]) == position_of(second["unit"]):
-                    _set_position(first["unit"], first["current"])
-                    _set_position(second["unit"], second["current"])
-                    movement[i]["collision"] = true
-                    movement[j]["collision"] = true
-                    changed = true
+                    var allowed_crush = _can_crush(first["unit"], second["unit"]) or _can_crush(second["unit"], first["unit"])
+                    if not allowed_crush:
+                        _set_position(first["unit"], first["current"])
+                        _set_position(second["unit"], second["current"])
+                        movement[i]["collision"] = true
+                        movement[j]["collision"] = true
+                        changed = true
         if not changed:
             break
     var collision = false
@@ -285,13 +526,70 @@ func _move_units(current_state: Dictionary, player_orders: Array, enemy_orders: 
             collision = true
     events.append({"type": "movement", "collision": collision})
 
+func _resolve_wreck_removal(current_state: Dictionary, player_orders: Array, enemy_orders: Array, events: Array) -> void:
+    var player_map = _orders_by_unit(player_orders)
+    var enemy_map = _orders_by_unit(enemy_orders)
+    for side in ["player", "enemy"]:
+        var orders_by_id: Dictionary = player_map if side == "player" else enemy_map
+        for unit in current_state["units"][side]:
+            if int(unit["hp"]) <= 0:
+                continue
+            var order = _order_for_unit(unit, orders_by_id)
+            if str(order["action"]) != "remove_wreck":
+                continue
+            var best_index = -1
+            var best_distance = 9999
+            for index in range(current_state["wrecks"].size()):
+                var wreck: Dictionary = current_state["wrecks"][index]
+                var wreck_position = Vector2i(int(wreck["x"]), int(wreck["y"]))
+                var distance = absi(wreck_position.x - position_of(unit).x) + absi(wreck_position.y - position_of(unit).y)
+                if distance <= 1 and distance < best_distance:
+                    best_index = index
+                    best_distance = distance
+            if best_index >= 0:
+                var removed: Dictionary = current_state["wrecks"][best_index]
+                current_state["wrecks"].remove_at(best_index)
+                events.append({"type": "wreck_removed", "unit_id": unit["id"], "wreck_id": removed["id"]})
+            else:
+                events.append({"type": "wreck_removed", "unit_id": unit["id"], "wreck_id": "", "success": false})
+
+func _resolve_crush(current_state: Dictionary, events: Array) -> void:
+    var damage_by_id = {}
+    var crushes: Array = []
+    for side in ["player", "enemy"]:
+        for vehicle in current_state["units"][side]:
+            if int(vehicle["hp"]) <= 0 or not _is_vehicle(vehicle):
+                continue
+            for target_side in ["player", "enemy"]:
+                for target in current_state["units"][target_side]:
+                    if str(target["id"]) == str(vehicle["id"]) or int(target["hp"]) <= 0:
+                        continue
+                    if position_of(vehicle) != position_of(target) or not _can_crush(vehicle, target):
+                        continue
+                    var damage = maxi(1, int(vehicle["mass"]) - int(target["defense"]))
+                    var target_id = str(target["id"])
+                    damage_by_id[target_id] = int(damage_by_id.get(target_id, 0)) + damage
+                    crushes.append({
+                        "attacker_id": vehicle["id"],
+                        "attacker_name": vehicle["name"],
+                        "target_id": target["id"],
+                        "target_name": target["name"],
+                        "damage": damage
+                    })
+    for side in ["player", "enemy"]:
+        for unit in current_state["units"][side]:
+            var id = str(unit["id"])
+            if damage_by_id.has(id):
+                unit["hp"] = maxi(0, int(unit["hp"]) - int(damage_by_id[id]))
+    if not crushes.is_empty():
+        events.append({"type": "crush", "attacks": crushes})
+
 func _combat(current_state: Dictionary, player_orders: Array, enemy_orders: Array, events: Array) -> void:
     var player_map = _orders_by_unit(player_orders)
     var enemy_map = _orders_by_unit(enemy_orders)
     var damage_by_id = {}
     var attacks: Array = []
     for side in ["player", "enemy"]:
-        var other_side = "enemy" if side == "player" else "player"
         var own_orders: Dictionary = player_map if side == "player" else enemy_map
         var opposing_orders: Dictionary = enemy_map if side == "player" else player_map
         for unit in current_state["units"][side]:
@@ -300,26 +598,38 @@ func _combat(current_state: Dictionary, player_orders: Array, enemy_orders: Arra
             var order = _order_for_unit(unit, own_orders)
             if str(order["action"]) != "attack":
                 continue
-            var target = _nearest_unit(current_state["units"][other_side], unit, int(unit["range"]))
-            if target.is_empty():
+            var weapon: Dictionary = get_weapon(unit, str(order.get("weapon_id", "")))
+            if weapon.is_empty():
                 continue
-            var damage = int(unit["damage"])
+            var target: Dictionary = {}
+            var target_id = str(order.get("target_id", ""))
+            var visible_targets: Array = _visible_units_in_state(current_state, side)
+            if target_id != "":
+                target = get_unit_by_id(visible_targets, target_id)
+            else:
+                target = _nearest_unit(visible_targets, unit, int(weapon["range"]))
+            if target.is_empty() or manhattan(unit, target) > int(weapon["range"]):
+                continue
             var target_order = _order_for_unit(target, opposing_orders)
-            if str(target_order["action"]) == "defend":
-                damage = 0
-            var target_id = str(target["id"])
-            damage_by_id[target_id] = int(damage_by_id.get(target_id, 0)) + damage
+            var damage = 0
+            if str(target_order["action"]) != "defend":
+                var raw_damage = int(round(float(weapon["damage"]) * firepower_ratio(unit)))
+                damage = maxi(1, raw_damage - int(target["defense"]))
+            var id = str(target["id"])
+            damage_by_id[id] = int(damage_by_id.get(id, 0)) + damage
             attacks.append({
-                "attacker_id": str(unit["id"]),
-                "target_id": target_id,
+                "attacker_id": unit["id"],
+                "attacker_name": unit["name"],
+                "target_id": target["id"],
+                "target_name": target["name"],
+                "weapon_name": weapon["name"],
                 "damage": damage
             })
     for side in ["player", "enemy"]:
         for unit in current_state["units"][side]:
             var id = str(unit["id"])
             if damage_by_id.has(id):
-                var new_hp = int(unit["hp"]) - int(damage_by_id[id])
-                unit["hp"] = new_hp if new_hp > 0 else 0
+                unit["hp"] = maxi(0, int(unit["hp"]) - int(damage_by_id[id]))
     events.append({"type": "combat", "attacks": attacks})
 
 func _nearest_unit(units: Array, from: Dictionary, max_distance: int = 9999) -> Dictionary:
@@ -353,25 +663,53 @@ func _abs_int(value: int) -> int:
         return -value
     return value
 
-func _remove_dead_units(current_state: Dictionary) -> void:
+func _remove_dead_units(current_state: Dictionary, events: Array) -> void:
     for side in ["player", "enemy"]:
         var alive: Array = []
         for unit in current_state["units"][side]:
             if int(unit["hp"]) > 0:
                 alive.append(unit)
+            elif str(unit["type"]) == "heavy_vehicle":
+                _add_wreck(current_state, unit)
+                events.append({
+                    "type": "wreck",
+                    "unit_id": unit["id"],
+                    "unit_name": unit["name"],
+                    "x": unit["x"],
+                    "y": unit["y"]
+                })
         current_state["units"][side] = alive
+
+func _add_wreck(current_state: Dictionary, unit: Dictionary) -> void:
+    var cell = position_of(unit)
+    if not _wreck_at(current_state, cell).is_empty():
+        return
+    var id = "wreck_%d" % int(current_state["next_unit_id"])
+    current_state["next_unit_id"] = int(current_state["next_unit_id"]) + 1
+    current_state["wrecks"].append({
+        "id": id,
+        "x": cell.x,
+        "y": cell.y,
+        "side": str(unit.get("side", ""))
+    })
 
 func _update_winner(current_state: Dictionary) -> void:
     if current_state["winner"] != "":
         return
-    var player_alive = not current_state["units"]["player"].is_empty()
-    var enemy_alive = not current_state["units"]["enemy"].is_empty()
+    var player_alive = _has_alive_units(current_state["units"]["player"])
+    var enemy_alive = _has_alive_units(current_state["units"]["enemy"])
     if not player_alive and not enemy_alive:
         current_state["winner"] = "draw"
     elif not enemy_alive:
         current_state["winner"] = "player"
     elif not player_alive:
         current_state["winner"] = "enemy"
+
+func _has_alive_units(units: Array) -> bool:
+    for unit in units:
+        if int(unit["hp"]) > 0:
+            return true
+    return false
 
 func position_of(unit: Dictionary) -> Vector2i:
     return Vector2i(int(unit["x"]), int(unit["y"]))
@@ -381,21 +719,10 @@ func _set_position(unit: Dictionary, position: Vector2i) -> void:
     unit["y"] = position.y
 
 func target_position(unit: Dictionary, move: String) -> Vector2i:
-    var current = position_of(unit)
-    var delta = Vector2i.ZERO
-    match move:
-        "up":
-            delta = Vector2i(0, -1)
-        "down":
-            delta = Vector2i(0, 1)
-        "left":
-            delta = Vector2i(-1, 0)
-        "right":
-            delta = Vector2i(1, 0)
-    var target = current + delta
+    var target: Vector2i = position_of(unit) + _direction_vector(move)
     if _inside_grid(target):
         return target
-    return current
+    return position_of(unit)
 
 func _inside_grid(position: Vector2i) -> bool:
     return position.x >= 0 and position.x < GRID_SIZE and position.y >= 0 and position.y < GRID_SIZE
