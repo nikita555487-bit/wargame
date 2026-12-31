@@ -27,6 +27,18 @@ func _run() -> void:
         push_error("UI smoke test did not create different faction armies")
         quit(1)
         return
+    for panel_id in scene.battle_panels:
+        scene.battle_panel_toggles[panel_id].button_pressed = false
+        if scene.battle_panels[panel_id].visible:
+            push_error("UI smoke test could not hide panel: %s" % panel_id)
+            quit(1)
+            return
+    scene._on_show_all_panels()
+    for panel_id in scene.battle_panels:
+        if not scene.battle_panels[panel_id].visible:
+            push_error("UI smoke test could not restore panel: %s" % panel_id)
+            quit(1)
+            return
     scene.selected_commander = "recon"
     scene._on_battle_ability_pressed()
     scene._on_battle_execute_pressed()

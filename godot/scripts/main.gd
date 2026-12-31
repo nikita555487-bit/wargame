@@ -79,6 +79,15 @@ var battle_stats_label: Label
 var battle_factions_label: Label
 var battle_phase_label: Label
 var battle_result_label: Label
+var battle_orders_panel
+var battle_field_panel
+var battle_actions_panel
+var battle_map_panel
+var battle_log_panel
+var battle_orders_summary_label: Label
+var battle_minimap_label: Label
+var battle_panels: Dictionary = {}
+var battle_panel_toggles: Dictionary = {}
 var battle_grid: GridContainer
 var battle_cells: Array = []
 var battle_unit_option: OptionButton
@@ -111,6 +120,7 @@ func _build_ui() -> void:
     margin.add_child(scroll)
     content = VBoxContainer.new()
     content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    content.size_flags_vertical = Control.SIZE_EXPAND_FILL
     content.add_theme_constant_override("separation", 12)
     scroll.add_child(content)
     _build_menu()
@@ -120,6 +130,8 @@ func _build_ui() -> void:
 
 func _make_screen(screen_id: String) -> VBoxContainer:
     var box := VBoxContainer.new()
+    if screen_id == "battle":
+        box.size_flags_vertical = Control.SIZE_EXPAND_FILL
     box.add_theme_constant_override("separation", 10)
     screens[screen_id] = box
     content.add_child(box)
@@ -269,45 +281,105 @@ func _build_battle() -> void:
     stats.add_theme_constant_override("separation", 16)
     battle_round_label = _make_label("")
     battle_stats_label = _make_label("")
+    battle_factions_label = _make_label("")
     battle_phase_label = _make_label("")
+    battle_phase_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
     stats.add_child(battle_round_label)
     stats.add_child(battle_stats_label)
+    stats.add_child(battle_factions_label)
     box.add_child(stats)
-    battle_factions_label = _make_label("")
-    box.add_child(battle_factions_label)
     box.add_child(battle_phase_label)
     battle_result_label = _make_label("")
     box.add_child(battle_result_label)
+    var top_buttons := HBoxContainer.new()
+    top_buttons.add_theme_constant_override("separation", 8)
+    battle_execute_button = Button.new()
+    battle_execute_button.text = "Выполнить раунд"
+    battle_execute_button.pressed.connect(_on_battle_execute_pressed)
+    top_buttons.add_child(battle_execute_button)
+    var menu_button := Button.new()
+    menu_button.text = "В главное меню"
+    menu_button.pressed.connect(_on_back_to_menu_pressed)
+    top_buttons.add_child(menu_button)
+    box.add_child(top_buttons)
+    var toggles_row := HBoxContainer.new()
+    toggles_row.add_theme_constant_override("separation", 6)
+    toggles_row.add_child(_make_label("Панели:"))
+    box.add_child(toggles_row)
+
+    var main_row := HBoxContainer.new()
+    main_row.add_theme_constant_override("separation", 8)
+    main_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    box.add_child(main_row)
+
+    var orders_data := _make_panel("Приказы и список юнитов", Vector2(220, 0))
+    battle_orders_panel = orders_data["panel"]
+    var orders_box = orders_data["box"]
+    main_row.add_child(battle_orders_panel)
+    battle_unit_option = OptionButton.new()
+    battle_unit_option.item_selected.connect(_on_battle_unit_selected)
+    _add_control_row(orders_box, "Юнит:", battle_unit_option)
+    battle_orders_summary_label = _make_label("")
+    battle_orders_summary_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+    orders_box.add_child(battle_orders_summary_label)
+    battle_intel_label = _make_label("")
+    battle_intel_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+    orders_box.add_child(battle_intel_label)
+    battle_pending_label = _make_label("")
+    battle_pending_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+    orders_box.add_child(battle_pending_label)
+
+    var center_box := VBoxContainer.new()
+    center_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    center_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    center_box.add_theme_constant_override("separation", 8)
+    main_row.add_child(center_box)
+    var field_data := _make_panel("Поле боя", Vector2(420, 360))
+    battle_field_panel = field_data["panel"]
+    battle_field_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    var field_box = field_data["box"]
+    center_box.add_child(battle_field_panel)
     battle_grid = GridContainer.new()
     battle_grid.columns = GRID_SIZE
+    battle_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    battle_grid.size_flags_vertical = Control.SIZE_EXPAND_FILL
     battle_grid.add_theme_constant_override("h_separation", 4)
     battle_grid.add_theme_constant_override("v_separation", 4)
-    box.add_child(battle_grid)
+    field_box.add_child(battle_grid)
     for index in range(GRID_SIZE * GRID_SIZE):
         var button := Button.new()
-        button.custom_minimum_size = Vector2(68, 52)
+        button.custom_minimum_size = Vector2(64, 56)
+        button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+        button.size_flags_vertical = Control.SIZE_EXPAND_FILL
         button.pressed.connect(_on_battle_cell_pressed.bind(index))
         battle_grid.add_child(button)
         battle_cells.append(button)
-    battle_unit_option = OptionButton.new()
-    battle_unit_option.item_selected.connect(_on_battle_unit_selected)
-    _add_control_row(box, "Ваш юнит:", battle_unit_option)
+
+    var actions_data := _make_panel("Действия и способности выбранного юнита", Vector2(420, 150))
+    battle_actions_panel = actions_data["panel"]
+    var actions_box = actions_data["box"]
+    center_box.add_child(battle_actions_panel)
+    var actions_grid := GridContainer.new()
+    actions_grid.columns = 2
+    actions_grid.add_theme_constant_override("h_separation", 8)
+    actions_grid.add_theme_constant_override("v_separation", 6)
+    actions_box.add_child(actions_grid)
     battle_move_option = OptionButton.new()
     for move_id in MOVE_IDS:
         battle_move_option.add_item(MOVE_NAMES[move_id])
     battle_move_option.item_selected.connect(_on_battle_move_selected)
-    _add_control_row(box, "Перемещение:", battle_move_option)
+    _add_grid_control(actions_grid, "Перемещение:", battle_move_option)
     battle_action_option = OptionButton.new()
     for action_id in ACTION_IDS:
         battle_action_option.add_item(ACTION_NAMES[action_id])
     battle_action_option.item_selected.connect(_on_battle_action_selected)
-    _add_control_row(box, "Действие:", battle_action_option)
+    _add_grid_control(actions_grid, "Действие:", battle_action_option)
     battle_weapon_option = OptionButton.new()
     battle_weapon_option.item_selected.connect(_on_battle_weapon_selected)
-    _add_control_row(box, "Оружие:", battle_weapon_option)
+    _add_grid_control(actions_grid, "Оружие:", battle_weapon_option)
     battle_target_option = OptionButton.new()
     battle_target_option.item_selected.connect(_on_battle_target_selected)
-    _add_control_row(box, "Цель атаки / авиаудара:", battle_target_option)
+    _add_grid_control(actions_grid, "Цель атаки / авиаудара:", battle_target_option)
     var commander_row := HBoxContainer.new()
     commander_row.add_theme_constant_override("separation", 8)
     commander_row.add_child(_make_label("Командир:"))
@@ -321,29 +393,99 @@ func _build_battle() -> void:
     battle_ability_button.text = "Применить"
     battle_ability_button.pressed.connect(_on_battle_ability_pressed)
     commander_row.add_child(battle_ability_button)
-    box.add_child(commander_row)
-    battle_intel_label = _make_label("")
-    battle_intel_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-    box.add_child(battle_intel_label)
-    battle_pending_label = _make_label("")
-    battle_pending_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-    box.add_child(battle_pending_label)
-    var buttons := HBoxContainer.new()
-    buttons.add_theme_constant_override("separation", 8)
-    battle_execute_button = Button.new()
-    battle_execute_button.text = "Выполнить раунд"
-    battle_execute_button.pressed.connect(_on_battle_execute_pressed)
-    buttons.add_child(battle_execute_button)
-    var menu_button := Button.new()
-    menu_button.text = "В главное меню"
-    menu_button.pressed.connect(_on_back_to_menu_pressed)
-    buttons.add_child(menu_button)
-    box.add_child(buttons)
+    actions_box.add_child(commander_row)
+
+    var right_box := VBoxContainer.new()
+    right_box.custom_minimum_size = Vector2(330, 0)
+    right_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    right_box.add_theme_constant_override("separation", 8)
+    main_row.add_child(right_box)
+    var map_data := _make_panel("Карта", Vector2(330, 220))
+    battle_map_panel = map_data["panel"]
+    var map_box = map_data["box"]
+    right_box.add_child(battle_map_panel)
+    battle_minimap_label = _make_label("", 14)
+    map_box.add_child(battle_minimap_label)
+    var log_data := _make_panel("Журнал", Vector2(330, 260))
+    battle_log_panel = log_data["panel"]
+    battle_log_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    var log_box = log_data["box"]
+    right_box.add_child(battle_log_panel)
     battle_log = TextEdit.new()
     battle_log.editable = false
-    battle_log.custom_minimum_size = Vector2(0, 170)
+    battle_log.custom_minimum_size = Vector2(0, 220)
     battle_log.size_flags_vertical = Control.SIZE_EXPAND_FILL
-    box.add_child(battle_log)
+    log_box.add_child(battle_log)
+
+    _register_battle_panel(toggles_row, battle_orders_panel, "orders", "Приказы")
+    _register_battle_panel(toggles_row, battle_field_panel, "field", "Поле")
+    _register_battle_panel(toggles_row, battle_map_panel, "map", "Карта")
+    _register_battle_panel(toggles_row, battle_log_panel, "log", "Журнал")
+    _register_battle_panel(toggles_row, battle_actions_panel, "actions", "Действия")
+    var show_all_button := Button.new()
+    show_all_button.text = "Показать все"
+    show_all_button.pressed.connect(_on_show_all_panels)
+    toggles_row.add_child(show_all_button)
+
+func _make_panel(title_text: String, min_size: Vector2) -> Dictionary:
+    var panel := PanelContainer.new()
+    panel.custom_minimum_size = min_size
+    _style_panel(panel)
+    var margin := MarginContainer.new()
+    margin.add_theme_constant_override("margin_left", 8)
+    margin.add_theme_constant_override("margin_top", 8)
+    margin.add_theme_constant_override("margin_right", 8)
+    margin.add_theme_constant_override("margin_bottom", 8)
+    panel.add_child(margin)
+    var box := VBoxContainer.new()
+    box.add_theme_constant_override("separation", 6)
+    margin.add_child(box)
+    if title_text != "":
+        box.add_child(_make_label(title_text, 18))
+    return {"panel": panel, "box": box}
+
+func _style_panel(panel: PanelContainer) -> void:
+    var style := StyleBoxFlat.new()
+    style.bg_color = Color(0.075, 0.10, 0.14)
+    style.border_color = Color(0.35, 0.42, 0.52)
+    style.border_width_left = 1
+    style.border_width_top = 1
+    style.border_width_right = 1
+    style.border_width_bottom = 1
+    style.corner_radius_top_left = 4
+    style.corner_radius_top_right = 4
+    style.corner_radius_bottom_left = 4
+    style.corner_radius_bottom_right = 4
+    panel.add_theme_stylebox_override("panel", style)
+
+func _add_grid_control(grid: GridContainer, label_text: String, control: Control) -> void:
+    var box := VBoxContainer.new()
+    box.add_child(_make_label(label_text, 14))
+    control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    box.add_child(control)
+    grid.add_child(box)
+
+func _register_battle_panel(parent: HBoxContainer, panel: PanelContainer, panel_id: String, label_text: String) -> void:
+    var toggle := CheckBox.new()
+    toggle.text = label_text
+    toggle.button_pressed = true
+    toggle.toggled.connect(_on_battle_panel_toggled.bind(panel_id))
+    parent.add_child(toggle)
+    battle_panels[panel_id] = panel
+    battle_panel_toggles[panel_id] = toggle
+
+func _on_battle_panel_toggled(pressed: bool, panel_id: String) -> void:
+    if updating_ui or not battle_panels.has(panel_id):
+        return
+    battle_panels[panel_id].visible = pressed
+
+func _on_show_all_panels() -> void:
+    updating_ui = true
+    for panel_id in battle_panels:
+        battle_panels[panel_id].visible = true
+        if battle_panel_toggles.has(panel_id):
+            battle_panel_toggles[panel_id].button_pressed = true
+    updating_ui = false
 
 func _show_screen(screen_id: String) -> void:
     screen = screen_id
@@ -724,6 +866,7 @@ func _refresh_battle_target_options() -> void:
         if str(order["action"]) == "attack":
             order["target_id"] = selected_target_id
             player_orders[selected_unit_id] = order
+    _refresh_orders_summary()
 
 func _refresh_weapon_options() -> void:
     updating_ui = true
@@ -764,6 +907,7 @@ func _update_order_controls() -> void:
     _refresh_weapon_options()
     if game_state != null:
         battle_target_option.disabled = enemy_unit_ids.is_empty() or str(game_state.get_state()["winner"]) != ""
+    _refresh_orders_summary()
 
 func _prepare_enemy_turn() -> void:
     if game_state == null or str(game_state.get_state()["winner"]) != "":
@@ -810,7 +954,49 @@ func _render_battle() -> void:
                 pending_text += "; "
             pending_text += "%s (раунд %d)" % [COMMANDER_NAMES[ability["ability"]], int(ability["execute_round"])]
     battle_pending_label.text = "Отложенные способности: " + ("нет" if pending_text == "" else pending_text)
+    _refresh_orders_summary()
+    _render_minimap(state, visible)
     _render_battle_grid(state, visible)
+
+func _refresh_orders_summary() -> void:
+    if battle_orders_summary_label == null:
+        return
+    if selected_unit_id == "" or not player_orders.has(selected_unit_id):
+        battle_orders_summary_label.text = "Выберите юнита, чтобы увидеть его приказы."
+        return
+    var order: Dictionary = player_orders[selected_unit_id]
+    var target_id = str(order.get("target_id", ""))
+    var target_text = "не выбрана"
+    if target_id != "":
+        target_text = _unit_name(target_id)
+    battle_orders_summary_label.text = "Выбран: %s\nДвижение: %s\nДействие: %s\nЦель: %s" % [
+        _unit_name(selected_unit_id),
+        MOVE_NAMES.get(str(order.get("move", "stay")), str(order.get("move", "stay"))),
+        ACTION_NAMES.get(str(order.get("action", "defend")), str(order.get("action", "defend"))),
+        target_text
+    ]
+
+func _render_minimap(state: Dictionary, visible: Array) -> void:
+    if battle_minimap_label == null:
+        return
+    var rows: Array = []
+    for y in range(GRID_SIZE):
+        var parts: Array = []
+        for x in range(GRID_SIZE):
+            var cell = Vector2i(x, y)
+            var marker = "."
+            for unit in state["units"]["player"]:
+                if Vector2i(int(unit["x"]), int(unit["y"])) == cell:
+                    marker = str(unit["short"])
+            for unit in visible:
+                if Vector2i(int(unit["x"]), int(unit["y"])) == cell:
+                    marker = str(unit["short"])
+            for wreck in state["wrecks"]:
+                if Vector2i(int(wreck["x"]), int(wreck["y"])) == cell:
+                    marker = "X"
+            parts.append(marker)
+        rows.append(" ".join(parts))
+    battle_minimap_label.text = "\n".join(rows)
 
 func _render_battle_grid(state: Dictionary, visible: Array) -> void:
     for index in range(battle_cells.size()):
@@ -884,6 +1070,7 @@ func _on_battle_move_selected(index: int) -> void:
     var order: Dictionary = player_orders[selected_unit_id]
     order["move"] = MOVE_IDS[index]
     player_orders[selected_unit_id] = order
+    _refresh_orders_summary()
 
 func _on_battle_action_selected(index: int) -> void:
     if updating_ui or selected_unit_id == "" or not player_orders.has(selected_unit_id):
@@ -893,6 +1080,7 @@ func _on_battle_action_selected(index: int) -> void:
     if str(order["action"]) == "attack" and selected_target_id != "":
         order["target_id"] = selected_target_id
     player_orders[selected_unit_id] = order
+    _refresh_orders_summary()
 
 func _on_battle_weapon_selected(index: int) -> void:
     if updating_ui or selected_unit_id == "" or index < 0 or index >= battle_weapon_ids.size():
@@ -900,6 +1088,7 @@ func _on_battle_weapon_selected(index: int) -> void:
     var order: Dictionary = player_orders[selected_unit_id]
     order["weapon_id"] = str(battle_weapon_ids[index])
     player_orders[selected_unit_id] = order
+    _refresh_orders_summary()
 
 func _on_battle_target_selected(index: int) -> void:
     if updating_ui or index < 0 or index >= enemy_unit_ids.size():
@@ -910,6 +1099,7 @@ func _on_battle_target_selected(index: int) -> void:
         if str(order["action"]) == "attack":
             order["target_id"] = selected_target_id
             player_orders[selected_unit_id] = order
+    _refresh_orders_summary()
 
 func _on_battle_commander_selected(index: int) -> void:
     if updating_ui or index < 0 or index >= COMMANDER_IDS.size():
@@ -934,6 +1124,7 @@ func _on_battle_cell_pressed(index: int) -> void:
                 var order: Dictionary = player_orders[selected_unit_id]
                 order["target_id"] = selected_target_id
                 player_orders[selected_unit_id] = order
+            _refresh_orders_summary()
             _refresh_battle_target_options()
             return
 
